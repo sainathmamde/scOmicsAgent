@@ -1,0 +1,168 @@
+"""Multi-agent workflow: Planner -> Executor <-> Reviewer -> Writer.
+
+- Planner: no tools. Turns the user's goal plus a dataset preview into a JSON plan.
+- Executor: tool-using agent with every analysis tool. Carries out the plan.
+- Reviewer: read-only tools. Checks results against explicit acceptance criteria
+  and either approves or sends concrete revision instructions back.
+- Writer: no tools. Writes a methods-and-results report from the evidence log.
+
+The Executor/Reviewer loop runs until approval or `max_rounds`. Every tool
+result is passed to the Reviewer and Writer as evidence, so the report only
+states numbers that a tool actually produced.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .agent import Tracer, ToolAgent, extract_json
+from .tools import Workspace, registry
+
+PLANNER_SYSTEM = """You are the planning agent in a single-cell RNA-seq analysis team.
+Given a user goal and a dataset preview, write a short analysis plan.
+Available executor tools: {tools}.
+Reply with ONLY a JSON object:
+{{"species": "human|mouse|unknown", "mito_prefix": "MT- or mt-",
+  "steps": [{{"tool": "<tool name>", "why": "<one line>", "params_hint": {{...}}}}],
+  "acceptance_criteria": ["<checkable criterion>", ...]}}
+Acceptance criteria must be checkable from tool outputs (e.g. "keeps >=70% of cells",
+"2-25 clusters", "no cluster under 0.5% of cells", "every cluster annotated with margin >= 0.1")."""
+
+EXECUTOR_SYSTEM = """You are the execution agent in a single-cell analysis team. You act only
+through the provided tools. Follow the plan, but use tool outputs to choose parameters:
+pick QC thresholds from the qc_summary quantiles rather than defaults, and re-cluster at a
+different resolution if clusters look over- or under-split. If a tool returns an error,
+read it and fix the call. When finished, reply with a short summary of what you did and
+the key numbers, and do not call further tools."""
+
+REVIEWER_SYSTEM = """You are the review agent in a single-cell analysis team. You check the
+executor's work against the acceptance criteria using the evidence log (exact tool outputs)
+and, if needed, the inspect_state tool. Treat any invariant violation as a failed
+criterion unless a later tool call fixed it. Be specific and skeptical: flag over-filtering,
+clusters that are tiny or poorly separated, and low-confidence annotations.
+Reply with ONLY a JSON object:
+{"verdict": "approve" | "revise",
+ "criteria": [{"criterion": "...", "pass": true|false, "evidence": "..."}],
+ "instructions": "<concrete next steps for the executor if revise, else empty>"}"""
+
+WRITER_SYSTEM = """You write the final report for a single-cell analysis. Use ONLY numbers that
+appear in the evidence log; do not invent values. Markdown with sections:
+## Summary, ## Methods (tools and parameters actually used), ## Results,
+## Review outcome, ## Caveats and next steps. Keep it under 500 words."""
+
+
+@dataclass
+class RunResult:
+    plan: dict
+    reviews: list[dict]
+    approved: bool
+    report: str
+    out_dir: Path
+    tokens: dict
+    artifacts: list[str] = field(default_factory=list)
+
+
+def _evidence(messages: list[dict]) -> list[dict]:
+    """Pair each tool call with its result from an agent transcript."""
+    calls, ev = {}, []
+    for m in messages:
+        if not isinstance(m["content"], list):
+            continue
+        for b in m["content"]:
+            if b.get("type") == "tool_use":
+                calls[b["id"]] = (b["name"], b["input"])
+            elif b.get("type") == "tool_result":
+                name, inp = calls.get(b["tool_use_id"], ("?", {}))
+                ev.append({"tool": name, "input": inp, "error": b.get("is_error", False),
+                           "output": b["content"][:2500]})
+    return ev
+
+
+def _preview(path: str) -> dict:
+    import anndata as ad
+    p = Path(path)
+    if p.suffix == ".h5ad":
+        a = ad.read_h5ad(p, backed="r")
+        out = {"n_cells": a.n_obs, "n_genes": a.n_vars, "obs_columns": list(a.obs.columns)[:20],
+               "example_genes": list(a.var_names[:15])}
+        a.file.close()
+        return out
+    return {"path": str(p), "note": "non-h5ad input; inspect after loading"}
+
+
+class Orchestrator:
+    def __init__(self, llm, out_dir: str | Path = "scagent_out", max_rounds: int = 3,
+                 executor_steps: int = 30, verbose: bool = True, reviewer_llm=None):
+        self.llm = llm
+        self.reviewer_llm = reviewer_llm or llm  # can use a different model as a second opinion
+        self.out_dir = Path(out_dir)
+        self.max_rounds = max_rounds
+        self.executor_steps = executor_steps
+        self.tracer = Tracer(self.out_dir / "trace.jsonl", verbose=verbose)
+
+    def run(self, data_path: str, goal: str) -> RunResult:
+        ws = Workspace(out_dir=self.out_dir)
+        exec_tools = [n for n in registry.names() if n != "inspect_state"] + ["inspect_state"]
+
+        # 1. Plan
+        planner = ToolAgent("planner", self.llm,
+                            PLANNER_SYSTEM.format(tools=", ".join(exec_tools)),
+                            max_steps=1, tracer=self.tracer)
+        preview = _preview(data_path)
+        plan_txt = planner.run(f"Goal: {goal}\nData path: {data_path}\nPreview: {json.dumps(preview)}").final_text
+        plan = extract_json(plan_txt)
+        self.tracer.log("orchestrator", "plan", plan=plan)
+
+        executor = ToolAgent("executor", self.llm, EXECUTOR_SYSTEM, registry, exec_tools,
+                             max_steps=self.executor_steps, tracer=self.tracer)
+        reviewer = ToolAgent("reviewer", self.reviewer_llm, REVIEWER_SYSTEM, registry,
+                             ["inspect_state"], max_steps=4, tracer=self.tracer)
+
+        # 2. Execute <-> review loop
+        evidence: list[dict] = []
+        reviews: list[dict] = []
+        task = (f"Goal: {goal}\nData path: {data_path}\nPlan:\n{json.dumps(plan, indent=1)}\n"
+                "Execute the plan now.")
+        approved = False
+        for rnd in range(1, self.max_rounds + 1):
+            res = executor.run(task, ws)
+            evidence += _evidence(res.messages)
+            review_task = (f"Round {rnd}.\nAcceptance criteria: {json.dumps(plan.get('acceptance_criteria', []))}\n"
+                           f"Executor summary: {res.final_text}\n"
+                           f"Invariant violations so far: {json.dumps(ws.violations)}\n"
+                           f"Evidence log (most recent last):\n{json.dumps(evidence[-25:], indent=1)}")
+            try:
+                review = extract_json(reviewer.run(review_task, ws).final_text)
+            except ValueError as e:
+                review = {"verdict": "revise", "criteria": [],
+                          "instructions": f"Reviewer output unparseable ({e}); re-check results."}
+            review["round"] = rnd
+            reviews.append(review)
+            self.tracer.log("orchestrator", "review", review=review)
+            if review.get("verdict") == "approve":
+                approved = True
+                break
+            task = (f"The reviewer asked for revisions (round {rnd}):\n{review.get('instructions')}\n"
+                    f"Failed criteria: {json.dumps([c for c in review.get('criteria', []) if not c.get('pass')])}\n"
+                    f"Current state: {json.dumps(registry.call('inspect_state', {}, ws))}\n"
+                    "Make the fixes with the tools, then summarise.")
+
+        # 3. Make sure the core outputs exist even if the executor skipped them
+        if ws.adata is not None and "embed" in ws.history:
+            for color in ["leiden", "cell_type"]:
+                if color in ws.adata.obs and f"umap_{color}.png" not in " ".join(ws.artifacts):
+                    registry.call("plot_umap", {"color": color}, ws)
+            registry.call("save_data", {"filename": "processed.h5ad"}, ws)
+
+        # 4. Report
+        writer = ToolAgent("writer", self.llm, WRITER_SYSTEM, max_steps=1, tracer=self.tracer)
+        report = writer.run(f"Goal: {goal}\nPlan: {json.dumps(plan)}\nReviews: {json.dumps(reviews)}\n"
+                            f"Approved: {approved}\nEvidence log:\n{json.dumps(evidence, indent=1)}").final_text
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        (self.out_dir / "report.md").write_text(report)
+        (self.out_dir / "plan.json").write_text(json.dumps(plan, indent=2))
+        (self.out_dir / "reviews.json").write_text(json.dumps(reviews, indent=2))
+        self.tracer.log("orchestrator", "done", approved=approved, tokens=self.tracer.tokens)
+        return RunResult(plan, reviews, approved, report, self.out_dir, dict(self.tracer.tokens),
+                         list(ws.artifacts))

@@ -1,0 +1,193 @@
+import json
+
+import pytest
+
+from scagent import (LLMResponse, Orchestrator, ScriptedLLM, ToolAgent, ToolCall, ToolError,
+                     Workspace, extract_json, registry)
+
+
+def tc(name, i, **inp):
+    return ToolCall(id=f"t{i}", name=name, input=inp)
+
+
+# ----------------------------------------------------------------- tools
+
+def test_schemas_are_generated_from_signatures():
+    specs = {s["name"]: s for s in registry.specs()}
+    assert {"load_data", "qc_summary", "filter_cells", "cluster", "annotate"} <= set(specs)
+    f = specs["filter_cells"]["input_schema"]
+    assert f["properties"]["max_pct_mt"]["type"] == "number"
+    assert f["properties"]["min_genes"]["type"] == "integer"
+    assert specs["load_data"]["input_schema"]["required"] == ["path"]
+
+
+def test_registry_rejects_bad_args_and_wrong_order(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    with pytest.raises(ToolError, match="No dataset loaded"):
+        registry.call("qc_summary", {}, ws)
+    registry.call("load_data", {"path": h5ad_path}, ws)
+    with pytest.raises(ToolError, match="Unexpected arguments"):
+        registry.call("qc_summary", {"bogus": 1}, ws)
+    with pytest.raises(ToolError, match="must run before"):
+        registry.call("cluster", {}, ws)
+
+
+def test_full_tool_pipeline_recovers_cell_types(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    registry.call("load_data", {"path": h5ad_path}, ws)
+    qc = registry.call("qc_summary", {"mito_prefix": "MT-"}, ws)
+    assert qc["n_mito_genes"] == 5
+    filt = registry.call("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}, ws)
+    assert filt["cells_after"] == 1000  # all 60 junk cells removed, real cells kept
+    registry.call("normalize_hvg", {"n_top_genes": 500}, ws)
+    registry.call("embed", {"n_pcs": 20}, ws)
+    cl = registry.call("cluster", {"resolution": 0.3}, ws)
+    assert 3 <= cl["n_clusters"] <= 8
+    ann = registry.call("annotate", {}, ws)
+    called = {v["cell_type"] for v in ann["calls"].values()}
+    assert {"T cell", "B cell", "Monocyte", "NK cell"} <= called
+    # agreement with ground truth
+    obs = ws.adata.obs
+    assert (obs["cell_type"].astype(str) == obs["truth"].astype(str)).mean() > 0.95
+    assert registry.call("plot_umap", {"color": "cell_type"}, ws)["saved"].endswith(".png")
+
+
+# ----------------------------------------------------------------- agent loop
+
+def test_agent_recovers_from_tool_error(tmp_path, h5ad_path):
+    llm = ScriptedLLM([
+        LLMResponse("Loading.", [tc("load_data", 1, path="/nope.h5ad")], "tool_use"),
+        LLMResponse("Path was wrong, retrying.", [tc("load_data", 2, path=h5ad_path)], "tool_use"),
+        LLMResponse("Loaded 1060 cells."),
+    ])
+    ws = Workspace(out_dir=tmp_path)
+    res = ToolAgent("executor", llm, "sys", registry, max_steps=5).run("load it", ws)
+    assert res.final_text == "Loaded 1060 cells." and res.tool_calls == 2 and not res.hit_step_limit
+    first_result = llm.calls[1]["messages"][-1]["content"][0]
+    assert first_result["is_error"] and "Path not found" in first_result["content"]
+    assert ws.adata.n_obs == 1060
+
+
+def test_agent_enforces_tool_allowlist_and_step_limit(tmp_path, h5ad_path):
+    loop = lambda s, m: LLMResponse("again", [tc("load_data", len(m), path=h5ad_path)], "tool_use")
+    agent = ToolAgent("reviewer", ScriptedLLM(loop), "sys", registry, ["inspect_state"], max_steps=3)
+    res = agent.run("x", Workspace(out_dir=tmp_path))
+    assert res.hit_step_limit
+    err = res.messages[2]["content"][0]
+    assert err["is_error"] and "not available to reviewer" in err["content"]
+
+
+def test_extract_json_handles_fences():
+    assert extract_json('Sure:\n```json\n{"a": {"b": 1}}\n```') == {"a": {"b": 1}}
+    assert extract_json('{"verdict": "approve"} trailing') == {"verdict": "approve"}
+
+
+# ----------------------------------------------------------------- multi-agent
+
+def simulated_team(h5ad_path):
+    """A rule-based stand-in for the LLM that plays each role, so the whole
+    Planner -> Executor <-> Reviewer -> Writer workflow runs offline.
+    The executor deliberately over-clusters first so the reviewer must reject."""
+    state = {"rounds": 0}
+
+    def policy(system, messages):
+        last = messages[-1]["content"]
+        n = len(messages)
+        if system.startswith("You are the planning agent"):
+            return LLMResponse(json.dumps({
+                "species": "human", "mito_prefix": "MT-",
+                "steps": [{"tool": t, "why": "", "params_hint": {}} for t in
+                          ["load_data", "qc_summary", "filter_cells", "normalize_hvg", "embed",
+                           "cluster", "annotate"]],
+                "acceptance_criteria": ["keeps >=70% of cells", "2-12 clusters",
+                                        "no cluster under 2% of cells"]}))
+        if system.startswith("You are the execution agent"):
+            if isinstance(last, str) and last.startswith("Goal"):
+                state["rounds"] += 1
+                seq = [("load_data", {"path": h5ad_path}), ("qc_summary", {"mito_prefix": "MT-"}),
+                       ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                       ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}),
+                       ("cluster", {"resolution": 3.0})]
+                return LLMResponse("Running pipeline.", [tc(nm, i, **a) for i, (nm, a) in enumerate(seq)], "tool_use")
+            if isinstance(last, str) and last.startswith("The reviewer"):
+                state["rounds"] += 1
+                return LLMResponse("Re-clustering coarser.", [tc("cluster", 100, resolution=0.3),
+                                                              tc("annotate", 101)], "tool_use")
+            return LLMResponse("Done.")
+        if system.startswith("You are the review agent"):
+            ev = json.loads(last.split("Evidence log (most recent last):\n", 1)[1])
+            cl = [json.loads(e["output"]) for e in ev if e["tool"] == "cluster"][-1]
+            ok = cl["n_clusters"] <= 12 and cl["smallest_cluster_frac"] >= 0.02
+            return LLMResponse(json.dumps({
+                "verdict": "approve" if ok else "revise",
+                "criteria": [{"criterion": "2-12 clusters", "pass": ok, "evidence": str(cl["n_clusters"])}],
+                "instructions": "" if ok else "Over-split: re-cluster at resolution ~0.3 and annotate."}))
+        if system.startswith("You write the final report"):
+            return LLMResponse("## Summary\nApproved after revision.")
+        raise AssertionError(system[:40])
+
+    return policy, state
+
+
+def test_orchestrator_review_loop_forces_revision(tmp_path, h5ad_path):
+    policy, state = simulated_team(h5ad_path)
+    res = Orchestrator(ScriptedLLM(policy), tmp_path / "out", max_rounds=3, verbose=False).run(
+        h5ad_path, "Cluster and annotate")
+    assert res.approved
+    assert [r["verdict"] for r in res.reviews] == ["revise", "approve"]
+    assert state["rounds"] == 2
+    files = {p.name for p in (tmp_path / "out").iterdir()}
+    assert {"report.md", "plan.json", "reviews.json", "trace.jsonl", "processed.h5ad",
+            "umap_leiden.png", "umap_cell_type.png"} <= files
+    kinds = {json.loads(l)["kind"] for l in (tmp_path / "out" / "trace.jsonl").read_text().splitlines()}
+    assert {"plan", "tool_call", "tool_result", "review", "done"} <= kinds
+
+
+# ----------------------------------------------------------------- invariants + eval
+
+def test_invariants_flag_overclustering_and_strict_qc(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    registry.call("load_data", {"path": h5ad_path}, ws)
+    registry.call("qc_summary", {}, ws)
+    strict = registry.call("filter_cells", {"min_genes": 100, "max_genes": 200, "max_pct_mt": 15.0}, ws)
+    assert any("QC removed" in v for v in strict["invariant_violations"])
+    assert registry.get("filter_cells").modality == "rna"
+    assert "find_markers" in registry.names("rna") and "find_markers" not in registry.names("atac")
+
+
+def test_cluster_invariant_and_eval_scores(tmp_path, h5ad_path):
+    from scagent import EvalCase, score
+    from scagent.evaluate import load_truth
+    import anndata as ad
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}),
+                    ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20})]:
+        registry.call(name, a, ws)
+    over = registry.call("cluster", {"resolution": 8.0}, ws)
+    assert "invariant_violations" in over or over["n_clusters"] > 12
+    registry.call("cluster", {"resolution": 0.3}, ws)
+    registry.call("annotate", {}, ws)
+
+    raw = ad.read_h5ad(h5ad_path)
+    case = EvalCase("synthetic", h5ad_path, "x", truth_key="truth", ignore_labels=["junk"])
+    truth = load_truth(case, raw.obs_names, raw.obs)
+    s = score(ws.adata, truth, n_published=len(truth))
+    assert s["retention"] == 1.0 and s["ari"] > 0.9 and s["label_accuracy"] > 0.95
+    # CSV answer key with plural / case differences still maps
+    csv = tmp_path / "labels.csv"
+    truth.str.upper().add("S").rename("label").rename_axis("barcode").to_csv(csv)
+    s2 = score(ws.adata, load_truth(EvalCase("c", h5ad_path, "x", labels_csv=str(csv)), raw.obs_names))
+    assert s2["label_accuracy"] > 0.95
+
+
+def test_benchmark_runs_full_workflow(tmp_path, h5ad_path):
+    from scagent import EvalCase, run_benchmark
+    policy, _ = simulated_team(h5ad_path)
+    case = EvalCase("synthetic_pbmc", h5ad_path, "Cluster and annotate", truth_key="truth",
+                    ignore_labels=["junk"])
+    df = run_benchmark([case], lambda d: Orchestrator(ScriptedLLM(policy), d, verbose=False),
+                       tmp_path / "bench")
+    row = df.iloc[0]
+    assert row.approved and row.review_rounds == 2 and row.label_accuracy > 0.95
+    assert (tmp_path / "bench" / "scores.csv").exists()

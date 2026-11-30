@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "scagent"
+version = "0.1.0"
+description = "Multi-agent, tool-using LLM system for single-cell RNA-seq analysis"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Sainath Mamde" }]
+license = { text = "MIT" }
+dependencies = [
+  "anthropic>=0.40",
+  "scanpy>=1.10",
+  "anndata",
+  "python-igraph",
+  "leidenalg",
+  "scikit-learn",
+  "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+scagent = "scagent.__main__:main"
+
+[tool.setuptools]
+packages = ["scagent"]
+
+[tool.pytest.ini_options]
+filterwarnings = ["ignore::FutureWarning", "ignore::DeprecationWarning", "ignore::UserWarning"]
