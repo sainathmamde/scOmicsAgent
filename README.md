@@ -1,6 +1,6 @@
 # scAgent
 
-A multi-agent, tool-using LLM system that runs single-cell RNA-seq analysis from a plain-language goal.
+A multi-agent, tool-using LLM system that runs single-cell RNA-seq analysis from a plain-language goal. Works with Claude or open-weight models such as Qwen.
 
 You give it a dataset and a goal ("QC, cluster and annotate the immune cells"). Four agents split the work: one plans, one carries out the plan with Scanpy tools, one checks the results and sends the work back when they fall short, and one writes the report. Every decision and tool call is logged.
 
@@ -43,10 +43,8 @@ The Executor and Reviewer loop until the Reviewer approves or `max_rounds` is re
 
 ```bash
 pip install -e ".[dev]"
-export ANTHROPIC_API_KEY=...
+export ANTHROPIC_API_KEY=...          # or serve an open model, see Models below
 python -m scagent run data.h5ad --goal "QC, cluster and annotate cell types" --out results/
-# optional: use a different model for the reviewer
-python -m scagent run data.h5ad --reviewer-model claude-opus-5-5
 ```
 
 Outputs in `results/`: `report.md`, `plan.json`, `reviews.json`, `trace.jsonl`, `umap_leiden.png`, `umap_cell_type.png`, `processed.h5ad`.
@@ -54,8 +52,8 @@ Outputs in `results/`: `report.md`, `plan.json`, `reviews.json`, `trace.jsonl`, 
 From Python or Jupyter:
 
 ```python
-from scagent import AnthropicLLM, Orchestrator
-res = Orchestrator(AnthropicLLM(), out_dir="results").run("data.h5ad", "QC, cluster and annotate")
+from scagent import Orchestrator, make_llm
+res = Orchestrator(make_llm("claude"), out_dir="results").run("data.h5ad", "QC, cluster and annotate")
 print(res.approved, res.tokens)
 ```
 
@@ -65,7 +63,7 @@ See `examples/quickstart.ipynb` for a run on PBMC 3k.
 
 ```bash
 python examples/demo_offline.py   # full workflow, a rule-based policy stands in for the LLM
-pytest -q                         # 7 tests: tools, agent loop, error recovery, allow-list, multi-agent review loop
+pytest -q                         # 15 tests: tools, invariants, eval, agent loop, backends, multi-agent review loop
 ```
 
 Sample trace from the offline demo:
@@ -78,6 +76,37 @@ Sample trace from the offline demo:
 [executor] <- cluster ok: {"n_clusters": 4, "silhouette": 0.272, ...}
 [executor] -> annotate({})
 [reviewer] {"verdict": "approve", ...}
+```
+
+## Models
+
+scAgent works with Claude and with any model behind an OpenAI-compatible API, including open-weight models you serve yourself. Pick one with `--model provider:model` or a preset:
+
+| `--model` | What it uses | Needs |
+|---|---|---|
+| `claude` (default) | `anthropic:claude-sonnet-5-5` | `ANTHROPIC_API_KEY` |
+| `claude-opus` | `anthropic:claude-opus-5-5` | `ANTHROPIC_API_KEY` |
+| `qwen` | `vllm:Qwen/Qwen3.8-27B` on `localhost:8000` | a vLLM server (free, your own GPU) |
+| `vllm:<hf id>` / `sglang:<id>` / `ollama:<tag>` | any locally served model | the server; set `--base-url` if not local |
+| `openrouter:<id>` / `together:<id>` | hosted open models | that provider's API key |
+| `openai:<id>` | OpenAI | `OPENAI_API_KEY` |
+
+```bash
+python -m scagent ping --model qwen --base-url http://gpu-node:8000/v1      # can it call tools?
+python -m scagent run data.h5ad --model qwen --base-url http://gpu-node:8000/v1
+python -m scagent run data.h5ad --model qwen --reviewer-model claude-opus  # open executor, Claude reviewer
+```
+
+The planner, executor and writer share `--model`, and the reviewer can use a different one. Open models sometimes leave tool calls in plain text instead of the structured field. The backend recovers both the Hermes JSON form and the Qwen XML form, and malformed arguments come back to the model as a tool error it can fix.
+
+**Serving Qwen3.8-27B on an HPC cluster:** `examples/serve_qwen_tscc.sh` defines `install_vllm`, `serve_qwen`, `qwen_url`, `ping_qwen` and `stop_qwen` for SLURM. It needs one ~80 GB GPU. For vLLM, tool calling needs `--enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3`. Without those flags the model describes tool calls instead of making them.
+
+Because the eval harness scores any backend against the same published labels, comparing models is one loop:
+
+```python
+from scagent import EvalCase, Orchestrator, make_llm, run_benchmark
+for spec in ["claude", "qwen"]:
+    run_benchmark(cases, lambda d: Orchestrator(make_llm(spec), d), f"bench/{spec.replace(':','_')}")
 ```
 
 ## Invariants
@@ -123,7 +152,8 @@ The schema, argument checks and tracing come for free, and the Executor sees the
 
 ```
 scagent/
-  llm.py           Anthropic backend (native tool use, retries) + ScriptedLLM for tests
+  llm.py           Anthropic and OpenAI-compatible backends, tool-call recovery, make_llm, ScriptedLLM
+  evaluate.py      EvalCase, scoring against published labels, run_benchmark
   tools.py         Tool registry, schema generation, 11 Scanpy tools, Workspace state
   agent.py         ToolAgent loop, error handling, allow-list, Tracer
   orchestrator.py  Planner / Executor / Reviewer / Writer workflow
