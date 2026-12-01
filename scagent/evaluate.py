@@ -172,7 +172,8 @@ def run_benchmark(cases: list[EvalCase], make_orchestrator, out_root: str | Path
             s = {"error": "run produced no processed.h5ad", "n_published_cells": len(truth)}
         row = {"case": case.name, "modality": case.modality, "approved": res.approved,
                "review_rounds": len(res.reviews),
-               "tokens": res.tokens.get("input", 0) + res.tokens.get("output", 0),
+               "tokens": sum(res.tokens.get(k, 0) for k in ("input", "output", "cache_read", "cache_write")),
+               "cache_read_tokens": res.tokens.get("cache_read", 0),
                "input_tokens": res.tokens.get("input", 0),
                "output_tokens": res.tokens.get("output", 0)} | s
         rows.append(row)
@@ -205,10 +206,10 @@ def rescore(out_dir: str | Path, case: EvalCase) -> dict:
 
 # --------------------------------------------------------------------------- repeats + cost
 
-PRICES = {  # USD per million tokens (input, output); update if pricing changes
-    "claude-sonnet-5-5": (2.0, 10.0),
-    "claude-opus-5-5": (4.0, 20.0),
-    "claude-haiku-5-5": (1.0, 5.0),
+PRICES = {  # USD per million tokens: (input, output, cache read, 5-min cache write). Update if pricing changes.
+    "claude-sonnet-5-5": (2.0, 10.0, 0.10, 2.50),
+    "claude-opus-5-5": (4.0, 20.0, 0.20, 5.00),
+    "claude-haiku-5-5": (1.0, 5.0, 0.05, 1.25),
 }
 
 
@@ -219,16 +220,18 @@ def trace_cost(trace_path: str | Path, models: dict[str, str]) -> dict:
         ev = json.loads(line)
         if ev.get("kind") != "usage":
             continue
-        t = tok.setdefault(ev["agent"], [0, 0])
+        t = tok.setdefault(ev["agent"], [0, 0, 0, 0])
         t[0] += ev.get("input_tokens", 0)
         t[1] += ev.get("output_tokens", 0)
+        t[2] += ev.get("cache_read_tokens", 0)
+        t[3] += ev.get("cache_write_tokens", 0)
     usd, unpriced = 0.0, set()
-    for agent, (i, o) in tok.items():
+    for agent, (i, o, cr, cw) in tok.items():
         m = models.get(agent, models.get("default", ""))
         if m in PRICES:
-            pi, po = PRICES[m]
-            usd += i / 1e6 * pi + o / 1e6 * po
-        elif i or o:
+            pi, po, pcr, pcw = PRICES[m]
+            usd += (i * pi + o * po + cr * pcr + cw * pcw) / 1e6
+        elif i or o or cr or cw:
             unpriced.add(m or "?")
     return {"usd": round(usd, 4), "by_agent": tok, "unpriced_models": sorted(unpriced)}
 

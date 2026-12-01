@@ -26,7 +26,7 @@ class Tracer:
         self.path = Path(path) if path else None
         self.verbose = verbose
         self.events: list[dict] = []
-        self.tokens = {"input": 0, "output": 0}
+        self.tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text("")
@@ -47,9 +47,13 @@ class Tracer:
                 print(f"[{agent}] {data['text'][:300]}")
 
     def usage(self, agent: str, resp: LLMResponse):
+        cr, cw = getattr(resp, "cache_read_tokens", 0), getattr(resp, "cache_write_tokens", 0)
         self.tokens["input"] += resp.input_tokens
         self.tokens["output"] += resp.output_tokens
-        self.log(agent, "usage", input_tokens=resp.input_tokens, output_tokens=resp.output_tokens)
+        self.tokens["cache_read"] += cr
+        self.tokens["cache_write"] += cw
+        self.log(agent, "usage", input_tokens=resp.input_tokens, output_tokens=resp.output_tokens,
+                 cache_read_tokens=cr, cache_write_tokens=cw)
 
 
 @dataclass

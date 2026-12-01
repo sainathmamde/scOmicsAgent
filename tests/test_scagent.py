@@ -206,8 +206,8 @@ def test_markers_use_lognorm_not_scaled(tmp_path, h5ad_path):
     X = ws.adata.X
     assert (X.data if hasattr(X, "data") else X).min() >= 0  # X was not scaled in place
     m = registry.call("find_markers", {}, ws)["markers"]
-    assert not any("nan" in g for genes in m.values() for g in genes)
-    tops = {genes[0].split()[0] for genes in m.values()}
+    assert not any("nan" in genes for genes in m.values())
+    tops = {genes.split()[0].split("(")[0] for genes in m.values()}
     assert tops & {"CD3D", "CD3E", "IL7R", "TRAC", "MS4A1", "CD79A", "CD79B", "CD14", "LYZ",
                    "S100A8", "FCGR3A", "NKG7", "GNLY", "KLRD1"}
 
@@ -275,3 +275,29 @@ def test_embed_on_large_dataset(tmp_path):
                     ("normalize_hvg", {"n_top_genes": 500}), ("embed", {}), ("cluster", {"resolution": 0.3})]:
         registry.call(name, a, ws)
     assert ws.adata.n_obs == 4800 and "X_umap" in ws.adata.obsm
+
+
+def test_cache_breakpoints_do_not_mutate_transcript():
+    from scagent.llm import with_cache_breakpoints
+    msgs = [{"role": "user", "content": "go"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "x", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "{}"}]}]
+    tools = registry.specs()
+    sys_b, m2, t2 = with_cache_breakpoints("SYS", msgs, tools)
+    assert sys_b[0]["cache_control"] == {"type": "ephemeral"} and sys_b[0]["text"] == "SYS"
+    assert t2[-1]["cache_control"] and "cache_control" not in tools[-1]
+    assert m2[-1]["content"][-1]["cache_control"] and "cache_control" not in msgs[-1]["content"][-1]
+    _, m3, _ = with_cache_breakpoints("S", [{"role": "user", "content": "hi"}], None)
+    assert m3[0]["content"] == [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}]
+
+
+def test_cluster_output_compact_when_many_clusters(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}),
+                    ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20})]:
+        registry.call(name, a, ws)
+    many = registry.call("cluster", {"resolution": 20.0}, ws)
+    assert many["n_clusters"] > 20 and isinstance(many["sizes"], str)
+    m = registry.call("find_markers", {"n_genes": 50}, ws)["markers"]
+    assert all(len(v.split()) <= 10 for v in m.values())

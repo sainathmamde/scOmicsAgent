@@ -357,26 +357,31 @@ def cluster(ws: Workspace, resolution: float = 0.5) -> dict:
         idx = np.random.default_rng(0).choice(ad.n_obs, min(3000, ad.n_obs), replace=False)
         sil = _r(silhouette_score(ad.obsm["X_pca"][idx], labels.values[idx]))
     ad.uns["cluster_resolution"] = resolution
-    return {"resolution": resolution, "n_clusters": int(n),
-            "sizes": {str(k): int(v) for k, v in sizes.items()},
-            "smallest_cluster_frac": _r(sizes.min() / ad.n_obs), "silhouette": sil}
+    out = {"resolution": resolution, "n_clusters": int(n),
+           "smallest_cluster_frac": _r(sizes.min() / ad.n_obs), "silhouette": sil}
+    if n <= 20:
+        out["sizes"] = {str(k): int(v) for k, v in sizes.items()}
+    else:  # keep large outputs short: compact string instead of a 40-key object
+        out["sizes"] = " ".join(f"{k}:{v}" for k, v in sizes.items())
+    return out
 
 
 @registry.register(
     "Find marker genes per cluster (Wilcoxon). Returns top markers with log fold-change.",
-    {"n_genes": "Markers to report per cluster"},
+    {"n_genes": "Markers to report per cluster (max 10)"},
     modality="rna", requires=['cluster'], invariants=[])
-def find_markers(ws: Workspace, n_genes: int = 8) -> dict:
+def find_markers(ws: Workspace, n_genes: int = 6) -> dict:
     import scanpy as sc
     ws.require("cluster")
     ad = ws.adata
+    n_genes = int(max(1, min(n_genes, 10)))  # capped: 40 clusters x 25 genes floods the context
     sc.tl.rank_genes_groups(ad, "leiden", method="wilcoxon", use_raw=False,
                             layer="lognorm" if "lognorm" in ad.layers else None)
     out = {}
     for cl in ad.obs["leiden"].cat.categories:
         df = sc.get.rank_genes_groups_df(ad, group=cl).head(n_genes)
-        out[str(cl)] = [f"{g} ({_r(lfc, 2)})" for g, lfc in zip(df.names, df.logfoldchanges)]
-    return {"markers": out}
+        out[str(cl)] = " ".join(f"{g}({lfc:.1f})" for g, lfc in zip(df.names, df.logfoldchanges))
+    return {"markers": out, "note": "gene(log2 fold change vs rest), top genes per cluster"}
 
 
 @registry.register(

@@ -28,16 +28,43 @@ class LLMResponse:
     text: str
     tool_calls: list[ToolCall] = field(default_factory=list)
     stop_reason: str = "end_turn"
-    input_tokens: int = 0
+    input_tokens: int = 0            # uncached input
     output_tokens: int = 0
     raw_content: list[dict] = field(default_factory=list)  # assistant turn, replayable
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+
+
+def with_cache_breakpoints(system: str, messages: list[dict], tools: list[dict] | None):
+    """Mark the stable prefix for Anthropic prompt caching.
+
+    Breakpoints: end of the tool list, end of the system prompt, and the last block of the
+    latest message. Each agent turn then re-reads everything before the newest message from
+    cache instead of paying full input price. Copies are made; the caller's transcript is
+    not modified.
+    """
+    eph = {"type": "ephemeral"}
+    sys_blocks = [{"type": "text", "text": system, "cache_control": eph}]
+    tools_c = None
+    if tools:
+        tools_c = [dict(t) for t in tools]
+        tools_c[-1] = {**tools_c[-1], "cache_control": eph}
+    msgs = [dict(m) for m in messages]
+    if msgs:
+        last = msgs[-1]
+        content = last["content"]
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else [dict(b) for b in content]
+        if blocks:
+            blocks[-1] = {**blocks[-1], "cache_control": eph}
+            msgs[-1] = {**last, "content": blocks}
+    return sys_blocks, msgs, tools_c
 
 
 class AnthropicLLM:
     """Claude via the Messages API with native tool use."""
 
     def __init__(self, model: str | None = None, max_tokens: int = 8192,
-                 temperature: float | None = None, max_retries: int = 4):
+                 temperature: float | None = None, max_retries: int = 4, cache: bool = True):
         import anthropic
 
         self.client = anthropic.Anthropic()
@@ -45,9 +72,12 @@ class AnthropicLLM:
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.max_retries = max_retries
+        self.cache = cache
         self._anthropic = anthropic
 
     def __call__(self, system: str, messages: list[dict], tools: list[dict] | None = None) -> LLMResponse:
+        if self.cache:
+            system, messages, tools = with_cache_breakpoints(system, messages, tools)
         kwargs: dict[str, Any] = dict(model=self.model, max_tokens=self.max_tokens,
                                       system=system, messages=messages)
         if self.temperature is not None:  # newer models/SDKs reject temperature; only send if asked
@@ -80,10 +110,12 @@ class AnthropicLLM:
                 calls.append(ToolCall(block.id, block.name, dict(block.input)))
                 raw.append({"type": "tool_use", "id": block.id, "name": block.name,
                             "input": dict(block.input)})
+        u = resp.usage
         return LLMResponse(text="\n".join(text_parts), tool_calls=calls,
                            stop_reason=resp.stop_reason,
-                           input_tokens=resp.usage.input_tokens,
-                           output_tokens=resp.usage.output_tokens, raw_content=raw)
+                           input_tokens=u.input_tokens, output_tokens=u.output_tokens, raw_content=raw,
+                           cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
+                           cache_write_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0)
 
 
 class ScriptedLLM:

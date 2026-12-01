@@ -117,3 +117,13 @@ def test_rescore_repeats_rebuilds_summary(tmp_path, h5ad_path):
     runs, summ = rescore_repeats(tmp_path / "r", case)
     assert len(runs) == 2 and (runs.label_accuracy > 0.95).all()
     assert (tmp_path / "r" / "summary.md").read_text().count("| a |") == 1
+
+
+def test_trace_cost_prices_cache(tmp_path):
+    t = tmp_path / "trace.jsonl"
+    t.write_text("\n".join(json.dumps(e) for e in [
+        {"agent": "executor", "kind": "usage", "input_tokens": 1_000_000, "output_tokens": 0,
+         "cache_read_tokens": 10_000_000, "cache_write_tokens": 1_000_000},
+        {"agent": "reviewer", "kind": "usage", "input_tokens": 1_000_000, "output_tokens": 1_000_000}]))
+    c = trace_cost(t, {"default": "claude-sonnet-5-5", "reviewer": "claude-opus-5-5"})
+    assert abs(c["usd"] - (2.0 + 1.0 + 2.5 + 4.0 + 20.0)) < 1e-6
