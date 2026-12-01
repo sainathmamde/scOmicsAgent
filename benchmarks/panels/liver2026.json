@@ -1,0 +1,15 @@
+{
+  "T cell": ["CD3D", "CD3E", "CD2", "TRAC", "IL7R"],
+  "natural killer cell": ["NKG7", "GNLY", "KLRD1", "KLRF1", "GZMB"],
+  "non-classical monocyte": ["FCGR3A", "MS4A7", "CDKN1C", "LST1"],
+  "CD14-positive monocyte": ["CD14", "LYZ", "S100A8", "S100A9", "VCAN"],
+  "dendritic cell": ["FCER1A", "CLEC10A", "CD1C", "CLEC9A"],
+  "B cell": ["MS4A1", "CD79A", "CD79B", "CD19"],
+  "cholangiocyte": ["KRT19", "KRT7", "EPCAM", "SOX9"],
+  "Kupffer cell": ["CD5L", "MARCO", "VSIG4", "CD163", "C1QA"],
+  "endothelial cell of hepatic sinusoid": ["STAB2", "CLEC4G", "CLEC4M", "FCN2", "CRHBP"],
+  "endothelial cell of vascular tree": ["VWF", "CD34", "AQP1", "RSPO3", "ACKR1"],
+  "cycling myeloid cell": ["MKI67", "TOP2A", "CENPF", "LYZ"],
+  "hepatocyte": ["ALB", "APOA1", "APOC3", "TF", "HP", "CYP2E1"],
+  "fibroblast": ["DCN", "COL1A1", "COL3A1", "LUM", "PDGFRB"]
+}
