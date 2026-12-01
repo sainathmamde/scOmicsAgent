@@ -31,6 +31,20 @@ class EvalCase:
     labels_csv: str | None = None         # ...CSV with columns barcode,label
     label_map: dict[str, str] = field(default_factory=dict)  # agent label -> published label
     ignore_labels: list[str] = field(default_factory=list)   # published labels to drop (e.g. doublets)
+    label_vocab: list[str] = field(default_factory=list)     # names the agents should use (optional)
+    source: str = ""                                         # where the data came from
+
+    def full_goal(self) -> str:
+        if not self.label_vocab:
+            return self.goal
+        return (self.goal + "\nName cell types using exactly these labels where they apply "
+                "(not every label must be present; use 'Unresolved' if none fits): "
+                + "; ".join(self.label_vocab))
+
+    @classmethod
+    def from_json(cls, path: str | Path) -> "EvalCase":
+        d = json.loads(Path(path).read_text())
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
 def load_truth(case: EvalCase, obs_names: pd.Index, obs: pd.DataFrame | None = None) -> pd.Series:
@@ -53,7 +67,7 @@ SYNONYMS = {
     "nonclassical monocyte": "fcgr3a monocyte", "cd16 monocyte": "fcgr3a monocyte",
     "natural killer": "nk", "t": "t", "cd4": "cd4 t", "cd8": "cd8 t",
 }
-_DROP = {"cell", "cells", "positive", "type"}
+_DROP = {"cell", "cells", "positive", "type", "alpha", "beta", "mature", "human", "of", "the"}
 
 
 def _norm(s: str) -> str:
@@ -131,7 +145,7 @@ def run_benchmark(cases: list[EvalCase], make_orchestrator, out_root: str | Path
         truth = load_truth(case, raw.obs_names, raw.obs.to_memory() if hasattr(raw.obs, "to_memory") else raw.obs)
         raw.file.close()
         orch = make_orchestrator(out_dir)
-        res = orch.run(case.data_path, case.goal)
+        res = orch.run(case.data_path, case.full_goal())
         out_file = out_dir / "processed.h5ad"
         if out_file.exists():
             processed = ad.read_h5ad(out_file)
@@ -140,7 +154,9 @@ def run_benchmark(cases: list[EvalCase], make_orchestrator, out_root: str | Path
             s = {"error": "run produced no processed.h5ad", "n_published_cells": len(truth)}
         row = {"case": case.name, "modality": case.modality, "approved": res.approved,
                "review_rounds": len(res.reviews),
-               "tokens": res.tokens.get("input", 0) + res.tokens.get("output", 0)} | s
+               "tokens": res.tokens.get("input", 0) + res.tokens.get("output", 0),
+               "input_tokens": res.tokens.get("input", 0),
+               "output_tokens": res.tokens.get("output", 0)} | s
         rows.append(row)
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "scores.json").write_text(json.dumps(row | {"case_spec": asdict(case)}, indent=2))
@@ -167,3 +183,78 @@ def rescore(out_dir: str | Path, case: EvalCase) -> dict:
         s = {k: old[k] for k in ("case", "modality", "approved", "review_rounds", "tokens") if k in old} | s
     (out_dir / "scores.json").write_text(json.dumps(s, indent=2))
     return s
+
+
+# --------------------------------------------------------------------------- repeats + cost
+
+PRICES = {  # USD per million tokens (input, output); update if pricing changes
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-haiku-5-5": (1.0, 5.0),
+}
+
+
+def trace_cost(trace_path: str | Path, models: dict[str, str]) -> dict:
+    """Cost of one run from its trace. models maps agent name -> model id ('default' for the rest)."""
+    tok: dict[str, list[int]] = {}
+    for line in Path(trace_path).read_text().splitlines():
+        ev = json.loads(line)
+        if ev.get("kind") != "usage":
+            continue
+        t = tok.setdefault(ev["agent"], [0, 0])
+        t[0] += ev.get("input_tokens", 0)
+        t[1] += ev.get("output_tokens", 0)
+    usd, unpriced = 0.0, set()
+    for agent, (i, o) in tok.items():
+        m = models.get(agent, models.get("default", ""))
+        if m in PRICES:
+            pi, po = PRICES[m]
+            usd += i / 1e6 * pi + o / 1e6 * po
+        elif i or o:
+            unpriced.add(m or "?")
+    return {"usd": round(usd, 4), "by_agent": tok, "unpriced_models": sorted(unpriced)}
+
+
+def run_repeats(case: EvalCase, setups: dict, n: int, out_root: str | Path,
+                budget_usd: float | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Run each setup n times on one case.
+
+    setups: {name: (make_orchestrator(out_dir) -> Orchestrator, {agent: model_id, 'default': model_id})}
+    Returns (per-run rows, summary with mean/sd/min/max per setup). Stops early if the
+    cumulative cost passes budget_usd.
+    """
+    out_root = Path(out_root)
+    rows, spent = [], 0.0
+    for rep in range(1, n + 1):
+        for name, (make, models) in setups.items():
+            if budget_usd is not None and spent >= budget_usd:
+                print(f"Budget ${budget_usd} reached (${spent:.2f} spent); stopping.")
+                break
+            d = out_root / name / f"rep{rep}"
+            df = run_benchmark([case], make, d)
+            row = df.iloc[0].to_dict()
+            trace = d / case.name / "trace.jsonl"
+            cost = trace_cost(trace, models) if trace.exists() else {"usd": 0.0}
+            spent += cost["usd"]
+            row |= {"setup": name, "rep": rep, "usd": cost["usd"]}
+            rows.append(row)
+            print(f"[{name} rep{rep}] approved={row.get('approved')} acc={row.get('label_accuracy')} "
+                  f"f1={row.get('macro_f1')} ari={row.get('ari')} ${cost['usd']:.3f}  (total ${spent:.2f})")
+    runs = pd.DataFrame(rows)
+    metrics = [c for c in ["label_accuracy", "macro_f1", "ari", "nmi", "retention", "review_rounds",
+                           "tokens", "usd"] if c in runs]
+    summ = runs.groupby("setup")[metrics].agg(["mean", "std", "min", "max"]).round(3)
+    summ[("approved", "rate")] = runs.groupby("setup")["approved"].mean().round(2)
+    summ[("runs", "n")] = runs.groupby("setup").size()
+    out_root.mkdir(parents=True, exist_ok=True)
+    runs.drop(columns=[c for c in ["per_class_recall", "unmapped_pred_labels"] if c in runs]).to_csv(
+        out_root / "runs.csv", index=False)
+    summ.to_csv(out_root / "summary.csv")
+    lines = ["| Setup | n | Approved | Accuracy | Macro-F1 | ARI | Cost/run |", "|---|---|---|---|---|---|---|"]
+    for name in summ.index:
+        g = lambda m: (f"{summ.loc[name, (m, 'mean')]:.3f} ± {0 if pd.isna(summ.loc[name, (m, 'std')]) else summ.loc[name, (m, 'std')]:.3f}"
+                       if (m, "mean") in summ.columns else "–")
+        lines.append(f"| {name} | {int(summ.loc[name, ('runs', 'n')])} | {summ.loc[name, ('approved', 'rate')]:.0%} | "
+                     f"{g('label_accuracy')} | {g('macro_f1')} | {g('ari')} | ${summ.loc[name, ('usd', 'mean')]:.2f} |")
+    (out_root / "summary.md").write_text("\n".join(lines) + "\n")
+    return runs, summ
