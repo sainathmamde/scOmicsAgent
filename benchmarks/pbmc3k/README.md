@@ -36,6 +36,37 @@ The first run with Claude Sonnet surfaced three bugs in the tools, and the revie
 
 Fixing (1) also showed that cell-level gene-set scores on log data under-call CD8 T cells, whose markers are weakly expressed. Annotation now z-scores each marker across clusters.
 
+## Repeated runs (n = 5 per setup, Dec 1, 2026)
+
+`python benchmarks/run_repeats.py --case pbmc3k --n 5 --setups sonnet,sonnet+opus`
+
+| Setup | n | Approved | Label accuracy | Macro-F1 | ARI | Cost/run |
+|---|---|---|---|---|---|---|
+| Baseline (best fixed setting) | – | – | 0.938 | 0.926 | 0.628 | $0 |
+| Sonnet 5.5 (all agents) | 5 | 40% | 0.928 ± 0.040 | 0.902 ± 0.069 | 0.684 ± 0.103 | $0.47 |
+| **Sonnet 5.5 + Opus 5.5 reviewer** | 5 | 80% | **0.947 ± 0.005** | 0.909 ± 0.051 | 0.647 ± 0.024 | $0.50 |
+
+Per run:
+
+| Setup | Rep | Approved | Accuracy | Macro-F1 | ARI | Cost |
+|---|---|---|---|---|---|---|
+| Sonnet | 1 | no | 0.941 | 0.924 | 0.629 | $0.45 |
+| Sonnet | 2 | yes | 0.857 | 0.779 | 0.867 | $0.25 |
+| Sonnet | 3 | no | 0.942 | 0.926 | 0.631 | $0.76 |
+| Sonnet | 4 | no | 0.948 | 0.938 | 0.642 | $0.50 |
+| Sonnet | 5 | yes | 0.952 | 0.944 | 0.653 | $0.41 |
+| Sonnet + Opus reviewer | 1 | yes | 0.950 | 0.939 | 0.647 | $0.36 |
+| Sonnet + Opus reviewer | 2 | no | 0.950 | 0.820 | 0.644 | $1.09 |
+| Sonnet + Opus reviewer | 3 | yes | 0.941 | 0.924 | 0.629 | $0.29 |
+| Sonnet + Opus reviewer | 4 | yes | 0.952 | 0.940 | 0.687 | $0.36 |
+| Sonnet + Opus reviewer | 5 | yes | 0.941 | 0.924 | 0.629 | $0.38 |
+
+**Findings.**
+1. **An Opus reviewer makes the system consistent.** Sonnet + Opus scored 0.941–0.952 accuracy in all five runs (SD 0.005), with a mean above the expert-tuned baseline. Sonnet alone averaged a little lower and varied eight times as much (SD 0.040), because of one run (rep 2) where it mislabeled a cluster after finding a grouping closer to the published one (ARI 0.87).
+2. **The reviewer's verdict doesn't predict accuracy.** Sonnet reviewing Sonnet rejected three runs that scored 94–95% and approved the 86% run. Opus approved 4/5, and the one it rejected (rep 2, which also cost the most) had the highest accuracy but lost a rare type, so its macro-F1 dropped. The reviewer can check thresholds and invariants, but it has no tool to check a label against marker expression. That's the next thing to add.
+3. **Free-form naming breaks scoring.** Three runs first scored ~0.72 because the agent wrote "CD14 Mono" / "FCGR3A Mono". The fix was in the scorer (word-level abbreviation and token matching, re-scored for free with `rescore_repeats`). New cases built with `make_case.py` give the agents the published label names, and free naming is kept as a separate `--no-vocab` test.
+4. **Total cost:** $4.85 for 10 full runs.
+
 ## Agent runs
 
 ```python
