@@ -270,7 +270,8 @@ def summarize(runs: pd.DataFrame, out_root: str | Path) -> pd.DataFrame:
     metrics = [c for c in ["label_accuracy", "macro_f1", "ari", "nmi", "retention", "review_rounds",
                            "tokens", "usd"] if c in runs]
     summ = runs.groupby("setup")[metrics].agg(["mean", "std", "min", "max"]).round(3)
-    summ[("approved", "rate")] = runs.groupby("setup")["approved"].mean().round(2)
+    summ[("approved", "rate")] = (runs.groupby("setup")["approved"].mean().round(2)
+                                  if "approved" in runs else float("nan"))
     summ[("runs", "n")] = runs.groupby("setup").size()
     out_root.mkdir(parents=True, exist_ok=True)
     flat = runs.copy()
@@ -279,14 +280,30 @@ def summarize(runs: pd.DataFrame, out_root: str | Path) -> pd.DataFrame:
             lambda v: "; ".join(v) if isinstance(v, list) else "")
     flat.drop(columns=[c for c in ["per_class_recall"] if c in flat]).to_csv(out_root / "runs.csv", index=False)
     summ.to_csv(out_root / "summary.csv")
+    def cost(name):
+        if ("usd", "mean") not in summ.columns or pd.isna(summ.loc[name, ("usd", "mean")]):
+            return "–"
+        return f"${summ.loc[name, ('usd', 'mean')]:.2f}"
     lines = ["| Setup | n | Approved | Accuracy | Macro-F1 | ARI | Cost/run |", "|---|---|---|---|---|---|---|"]
     for name in summ.index:
         g = lambda m: (f"{summ.loc[name, (m, 'mean')]:.3f} ± {0 if pd.isna(summ.loc[name, (m, 'std')]) else summ.loc[name, (m, 'std')]:.3f}"
                        if (m, "mean") in summ.columns else "–")
         lines.append(f"| {name} | {int(summ.loc[name, ('runs', 'n')])} | {summ.loc[name, ('approved', 'rate')]:.0%} | "
-                     f"{g('label_accuracy')} | {g('macro_f1')} | {g('ari')} | ${summ.loc[name, ('usd', 'mean')]:.2f} |")
+                     f"{g('label_accuracy')} | {g('macro_f1')} | {g('ari')} | {cost(name)} |")
     (out_root / "summary.md").write_text("\n".join(lines) + "\n")
     return summ
+
+
+SETUP_MODELS = {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku": "claude-haiku-5-5"}
+
+
+def models_for_setup(name: str) -> dict:
+    """'sonnet+opus' -> {'default': sonnet, 'reviewer': opus} (names as used by run_repeats.py)."""
+    main, _, rev = name.partition("+")
+    m = {"default": SETUP_MODELS.get(main, main)}
+    if rev:
+        m["reviewer"] = SETUP_MODELS.get(rev, rev)
+    return m
 
 
 def rescore_repeats(out_root: str | Path, case: EvalCase) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -301,10 +318,12 @@ def rescore_repeats(out_root: str | Path, case: EvalCase) -> tuple[pd.DataFrame,
             continue
         s = rescore(run_dir, case)
         row = {"setup": setup, "rep": rep} | s
+        if (run_dir / "trace.jsonl").exists():  # cost from the run's own token log
+            row["usd"] = trace_cost(run_dir / "trace.jsonl", models_for_setup(setup))["usd"]
         if old is not None:
             m = old[(old.setup == setup) & (old.rep == rep)]
             if len(m):
-                for k in ("usd", "approved", "review_rounds", "tokens"):
+                for k in ("approved", "review_rounds", "tokens"):
                     if k in m:
                         row[k] = m.iloc[0][k]
         rows.append(row)

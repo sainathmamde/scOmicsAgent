@@ -127,3 +127,17 @@ def test_trace_cost_prices_cache(tmp_path):
         {"agent": "reviewer", "kind": "usage", "input_tokens": 1_000_000, "output_tokens": 1_000_000}]))
     c = trace_cost(t, {"default": "claude-sonnet-5-5", "reviewer": "claude-opus-5-5"})
     assert abs(c["usd"] - (2.0 + 1.0 + 2.5 + 4.0 + 20.0)) < 1e-6
+
+
+def test_rescore_repeats_without_runs_csv(tmp_path, h5ad_path):
+    """Interrupted job: no runs.csv. Rescore must still work and price runs from traces."""
+    from scagent import rescore_repeats
+    from test_scagent import simulated_team
+    case = EvalCase("syn", h5ad_path, "g", truth_key="truth", ignore_labels=["junk"])
+    def make(d):
+        policy, _ = simulated_team(h5ad_path)
+        return Orchestrator(ScriptedLLM(policy), d, verbose=False)
+    run_repeats(case, {"sonnet+opus": (make, {"default": "claude-sonnet-5-5"})}, 1, tmp_path / "r")
+    (tmp_path / "r" / "runs.csv").unlink()
+    runs, _ = rescore_repeats(tmp_path / "r", case)
+    assert len(runs) == 1 and "usd" in runs and "| sonnet+opus | 1 |" in (tmp_path / "r" / "summary.md").read_text()
