@@ -46,17 +46,44 @@ def load_truth(case: EvalCase, obs_names: pd.Index, obs: pd.DataFrame | None = N
     return truth
 
 
+SYNONYMS = {
+    "platelet": "megakaryocyte", "plt": "megakaryocyte", "mk": "megakaryocyte",
+    "dc": "dendritic", "cdc": "dendritic", "mono": "monocyte",
+    "classical monocyte": "cd14 monocyte", "non classical monocyte": "fcgr3a monocyte",
+    "nonclassical monocyte": "fcgr3a monocyte", "cd16 monocyte": "fcgr3a monocyte",
+    "natural killer": "nk", "t": "t", "cd4": "cd4 t", "cd8": "cd8 t",
+}
+_DROP = {"cell", "cells", "positive", "type"}
+
+
 def _norm(s: str) -> str:
-    return s.lower().replace("_", " ").replace("-", " ").rstrip("s").strip()
+    """'CD14+ Monocytes' -> 'cd14 monocyte', 'CD4 T cells' -> 'cd4 t', 'Platelet' -> 'megakaryocyte'."""
+    import re as _re
+    x = s.lower().replace("+", " ").replace("_", " ").replace("-", " ").replace("/", " ")
+    x = _re.sub(r"[^a-z0-9 ]", " ", x)
+    words = [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in x.split() if w not in _DROP]
+    x = " ".join(words)
+    return SYNONYMS.get(x, x)
 
 
 def map_labels(pred: pd.Series, truth_names: set[str], label_map: dict[str, str]) -> pd.Series:
-    """Explicit map first, then case/plural-insensitive name match, else keep as-is."""
+    """Explicit map, then normalized exact match, then longest normalized prefix
+    ('CD4 T naive' -> 'CD4 T cells'). Unmatched labels are kept as-is (scored wrong)."""
     lookup = {_norm(t): t for t in truth_names}
+    keys = sorted(lookup, key=len, reverse=True)
+
     def f(x: str) -> str:
         if x in label_map:
             return label_map[x]
-        return lookup.get(_norm(x), x)
+        if x.startswith("Unresolved"):
+            return x
+        n = _norm(x)
+        if n in lookup:
+            return lookup[n]
+        for k in keys:
+            if n.startswith(k + " "):
+                return lookup[k]
+        return x
     return pred.astype(str).map(f)
 
 
@@ -78,6 +105,10 @@ def score(adata, truth: pd.Series, pred_key: str = "cell_type", cluster_key: str
     if pred_key in adata.obs:
         p = map_labels(adata.obs.loc[common, pred_key], set(t.unique()), label_map or {})
         out["label_accuracy"] = round(float((p.values == t.values).mean()), 3)
+        truth_set = set(t.unique())
+        unmapped = sorted({str(x) for x in p.unique() if x not in truth_set})
+        if unmapped:
+            out["unmapped_pred_labels"] = unmapped
         out["macro_f1"] = round(float(f1_score(t, p, average="macro", labels=sorted(t.unique()),
                                                zero_division=0)), 3)
         per = {}
@@ -117,3 +148,22 @@ def run_benchmark(cases: list[EvalCase], make_orchestrator, out_root: str | Path
     out_root.mkdir(parents=True, exist_ok=True)
     df.drop(columns=[c for c in ["per_class_recall"] if c in df]).to_csv(out_root / "scores.csv", index=False)
     return df
+
+
+def rescore(out_dir: str | Path, case: EvalCase) -> dict:
+    """Re-score a finished run's processed.h5ad (e.g. after a scoring fix) without re-running agents."""
+    import anndata as ad
+    out_dir = Path(out_dir)
+    processed = ad.read_h5ad(out_dir / "processed.h5ad")
+    truth = load_truth(case, processed.obs_names, processed.obs)
+    if case.labels_csv:
+        n_pub = len(truth)
+    else:
+        n_pub = None
+    s = score(processed, truth, label_map=case.label_map, n_published=n_pub)
+    prev = out_dir / "scores.json"
+    if prev.exists():
+        old = json.loads(prev.read_text())
+        s = {k: old[k] for k in ("case", "modality", "approved", "review_rounds", "tokens") if k in old} | s
+    (out_dir / "scores.json").write_text(json.dumps(s, indent=2))
+    return s

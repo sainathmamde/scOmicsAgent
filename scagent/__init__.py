@@ -6,7 +6,7 @@ for _cat in (FutureWarning, DeprecationWarning):
 _w.filterwarnings("ignore", message=".*zero-centering a sparse.*")
 _w.filterwarnings("ignore", message=".*Moving element from .uns.*")
 from .agent import AgentResult, ToolAgent, Tracer, extract_json
-from .evaluate import EvalCase, run_benchmark, score
+from .evaluate import EvalCase, rescore, run_benchmark, score
 from .llm import AnthropicLLM, LLMResponse, OpenAICompatLLM, ScriptedLLM, ToolCall, make_llm
 from .orchestrator import Orchestrator, RunResult
 from .tools import ToolError, ToolRegistry, Workspace, registry

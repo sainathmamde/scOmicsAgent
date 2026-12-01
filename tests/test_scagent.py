@@ -236,3 +236,17 @@ def test_benchmark_survives_missing_output(tmp_path, h5ad_path):
     case = EvalCase("x", h5ad_path, "g", truth_key="truth")
     df = run_benchmark([case], NoOutput, tmp_path / "b")
     assert "error" in df.columns and not df.iloc[0].approved
+
+
+def test_label_matching_handles_agent_naming():
+    import pandas as pd
+    from scagent.evaluate import map_labels
+    truth = {"CD4 T cells", "CD8 T cells", "CD14+ Monocytes", "FCGR3A+ Monocytes", "B cells",
+             "NK cells", "Dendritic cells", "Megakaryocytes"}
+    pred = pd.Series(["CD4 T", "CD4 T naive", "CD4 T memory", "CD8 T cell", "CD14 monocyte",
+                      "FCGR3A monocyte", "B cell", "NK cell", "Dendritic cell", "Platelet",
+                      "Unresolved (NK cell?)", "Hepatocyte"])
+    got = list(map_labels(pred, truth, {}))
+    assert got == ["CD4 T cells", "CD4 T cells", "CD4 T cells", "CD8 T cells", "CD14+ Monocytes",
+                   "FCGR3A+ Monocytes", "B cells", "NK cells", "Dendritic cells", "Megakaryocytes",
+                   "Unresolved (NK cell?)", "Hepatocyte"]
