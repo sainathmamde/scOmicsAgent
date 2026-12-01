@@ -301,3 +301,56 @@ def test_cluster_output_compact_when_many_clusters(tmp_path, h5ad_path):
     assert many["n_clusters"] > 20 and isinstance(many["sizes"], str)
     m = registry.call("find_markers", {"n_genes": 50}, ws)["markers"]
     assert all(len(v.split()) <= 10 for v in m.values())
+
+
+def _two_donor_ws(tmp_path):
+    from conftest import make_two_donor
+    p = tmp_path / "two.h5ad"
+    if not p.exists():
+        make_two_donor().write_h5ad(p)
+    ws = Workspace(out_dir=tmp_path)
+    out = registry.call("load_data", {"path": str(p)}, ws)
+    assert out["possible_batch_columns"]["donor_id"] == 2
+    for name, a in [("qc_summary", {}), ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20})]:
+        registry.call(name, a, ws)
+    return ws
+
+
+def _ari(ws):
+    from sklearn.metrics import adjusted_rand_score
+    registry.call("cluster", {"resolution": 0.3}, ws)
+    return adjusted_rand_score(ws.adata.obs.truth, ws.adata.obs.leiden)
+
+
+def test_integration_methods_on_separated_donors(tmp_path):
+    """Donors fully separated in PCA: each cell type splits by donor without correction.
+    MNN should fix it; methods that can't are flagged by the invariant; bbknn's mixing
+    score is marked as not meaningful."""
+    raw = _ari(_two_donor_ws(tmp_path))
+    res = {}
+    for m in ["harmony", "mnn", "combat", "scanorama", "bbknn"]:
+        ws = _two_donor_ws(tmp_path)
+        h = registry.call("integrate", {"batch_key": "donor_id", "method": m}, ws)
+        res[m] = (h, _ari(ws))
+        assert ws.adata.uns["integration"]["method"] == m
+    h, ari = res["mnn"]
+    assert ari > 0.95 and ari > raw + 0.3 and h["mixing_after"] > 0.4 and sum(h["mnn_pairs_per_batch"].values()) > 0
+    assert "invariant_violations" in res["combat"][0]          # combat can't fix separated batches
+    assert "mixing_caveat" in res["bbknn"][0] and "invariant_violations" not in res["bbknn"][0]
+    assert "fallback" in res["harmony"][0]                      # default Harmony made no correction
+    assert res["scanorama"][1] > raw
+
+
+def test_integrate_switching_and_errors(tmp_path):
+    ws = _two_donor_ws(tmp_path)
+    registry.call("integrate", {"batch_key": "donor_id", "method": "combat"}, ws)
+    registry.call("integrate", {"batch_key": "donor_id", "method": "mnn"}, ws)  # reuses uncorrected PCA
+    assert _ari(ws) > 0.95
+    assert registry.call("inspect_state", {}, ws)["integration"]["method"] == "mnn"
+    with pytest.raises(ToolError, match="Unknown method"):
+        registry.call("integrate", {"batch_key": "donor_id", "method": "seurat"}, ws)
+    with pytest.raises(ToolError, match="Candidate batch columns"):
+        registry.call("integrate", {"batch_key": "nope"}, ws)
+    registry.call("embed", {"n_pcs": 20}, ws)   # fresh embedding clears old correction
+    assert "integration" not in ws.adata.uns and "X_pca_mnn" not in ws.adata.obsm

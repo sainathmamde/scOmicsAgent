@@ -17,6 +17,8 @@ Options:
   --max-cells        stratified subsample for speed (default 30000; 0 = keep all)
   --min-type-cells   drop label classes with fewer cells from the answer key (default 10)
   --no-vocab         don't give the agents the label names (harder; naming is then fuzzy-matched)
+  --batch-cols       obs columns to keep for integration (default: any of donor_id, sample_id,
+                     batch, library_id that exist). Labels are never kept.
 """
 import argparse
 import json
@@ -73,6 +75,7 @@ def main():
     ap.add_argument("--no-vocab", action="store_true")
     ap.add_argument("--out", default="data")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--batch-cols", default="auto")
     a = ap.parse_args()
 
     out = Path(a.out)
@@ -116,7 +119,13 @@ def main():
     X, vnames, where, var = pick_counts(A, a.counts_layer)
     X = sp.csr_matrix(X).astype(np.float32)
     genes = symbols(vnames, var)
-    counts = ad.AnnData(X, obs=pd.DataFrame(index=A.obs_names.astype(str)), var=pd.DataFrame(index=genes))
+    if a.batch_cols == "auto":
+        bcols = [c for c in ("donor_id", "sample_id", "batch", "library_id") if c in A.obs]
+    else:
+        bcols = [c for c in a.batch_cols.split(",") if c]
+    bcols = [c for c in bcols if c != a.label_col and c in A.obs]
+    obs = pd.DataFrame({c: A.obs[c].astype(str).values for c in bcols}, index=A.obs_names.astype(str))
+    counts = ad.AnnData(X, obs=obs, var=pd.DataFrame(index=genes))
     counts.var_names_make_unique()
     counts.write_h5ad(out / f"{a.name}_counts.h5ad")
 
@@ -139,6 +148,8 @@ def main():
 
     print(f"\nCounts from {where}: {counts.n_obs:,} cells x {counts.n_vars:,} genes "
           f"(example genes: {list(counts.var_names[:5])})")
+    if bcols:
+        print("Batch columns kept:", {c: int(obs[c].nunique()) for c in bcols})
     print(f"Answer key: {len(vocab)} classes")
     print(labels.value_counts().to_string())
     print(f"\nCase written to {out / (a.name + '_case.json')}")

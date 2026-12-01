@@ -210,6 +210,94 @@ def inv_annotation(max_unresolved_frac: float = 0.25):
     return check
 
 
+def graph_mixing(ad, batch_key: str, n_sample: int = 5000) -> float:
+    """Batch mixing on the kNN graph that clustering uses (obsp['distances']): mean normalized
+    entropy of batch labels among each cell's graph neighbours. 1 = as mixed as the batch
+    composition allows, 0 = neighbourhoods are single-batch. Same measure for every method."""
+    D = ad.obsp["distances"].tocsr()
+    b = ad.obs[batch_key].astype(str).values
+    cats, codes = np.unique(b, return_inverse=True)
+    if len(cats) < 2:
+        return 1.0
+    p_g = np.bincount(codes, minlength=len(cats)) / len(codes)
+    h_max = -(p_g[p_g > 0] * np.log(p_g[p_g > 0])).sum()
+    rng = np.random.default_rng(0)
+    idx = rng.choice(ad.n_obs, min(n_sample, ad.n_obs), replace=False)
+    ent = []
+    for i in idx:
+        nb = D.indices[D.indptr[i]:D.indptr[i + 1]]
+        if len(nb) == 0:
+            continue
+        p = np.bincount(codes[nb], minlength=len(cats)) / len(nb)
+        p = p[p > 0]
+        ent.append(-(p * np.log(p)).sum())
+    return float(np.mean(ent) / h_max) if ent and h_max > 0 else 0.0
+
+
+def mnn_correct(X: np.ndarray, batches: np.ndarray, k: int = 20, smooth_k: int = 50) -> tuple[np.ndarray, dict]:
+    """fastMNN-style correction in PCA space.
+
+    Batches are merged largest-first. For each new batch, mutual nearest neighbour pairs with
+    the merged reference are found (cosine-normalized space); each pair gives a correction
+    vector (ref - query). Every query cell is shifted by a Gaussian-weighted average of the
+    vectors of its nearest MNN cells, so the correction varies smoothly across cell types.
+    """
+    from sklearn.neighbors import NearestNeighbors
+    Xc = X.astype(np.float64).copy()
+    cos = lambda M: M / np.maximum(np.linalg.norm(M, axis=1, keepdims=True), 1e-12)
+    order = list(pd.Series(batches).value_counts().index)
+    ref_idx = np.where(batches == order[0])[0]
+    pairs_per_batch = {}
+    for bname in order[1:]:
+        q_idx = np.where(batches == bname)[0]
+        R, Q = Xc[ref_idx], Xc[q_idx]
+        kk = int(min(k, len(ref_idx) - 1, len(q_idx) - 1))
+        if kk < 1:
+            pairs_per_batch[str(bname)] = 0
+            ref_idx = np.concatenate([ref_idx, q_idx])
+            continue
+        nn_r = NearestNeighbors(n_neighbors=kk).fit(cos(R))
+        nn_q = NearestNeighbors(n_neighbors=kk).fit(cos(Q))
+        q2r = nn_r.kneighbors(cos(Q), return_distance=False)
+        r2q = nn_q.kneighbors(cos(R), return_distance=False)
+        r2q_sets = [set(row) for row in r2q]
+        qi, ri = [], []
+        for i, row in enumerate(q2r):
+            for j in row:
+                if i in r2q_sets[j]:
+                    qi.append(i)
+                    ri.append(j)
+        pairs_per_batch[str(bname)] = len(qi)
+        if not qi:
+            ref_idx = np.concatenate([ref_idx, q_idx])
+            continue
+        qi, ri = np.array(qi), np.array(ri)
+        vec = R[ri] - Q[qi]
+        # average vectors per query MNN cell
+        uq, inv = np.unique(qi, return_inverse=True)
+        v_mean = np.zeros((len(uq), X.shape[1]))
+        np.add.at(v_mean, inv, vec)
+        v_mean /= np.bincount(inv)[:, None]
+        sk = int(min(smooth_k, len(uq)))
+        nn_m = NearestNeighbors(n_neighbors=sk).fit(Q[uq])
+        dist, nb = nn_m.kneighbors(Q)
+        bw = np.median(dist[:, -1]) + 1e-12
+        w = np.exp(-(dist ** 2) / (2 * bw ** 2))
+        w /= w.sum(1, keepdims=True)
+        Xc[q_idx] = Q + np.einsum("ij,ijk->ik", w, v_mean[nb])
+        ref_idx = np.concatenate([ref_idx, q_idx])
+    return Xc.astype(np.float32), pairs_per_batch
+
+
+def inv_mixing_improved(ws, r):
+    if r.get("mixing_after") is None or r.get("method") == "bbknn":
+        return None
+    if r["mixing_after"] < r["mixing_before"]:
+        return f"Batch mixing got worse after {r['method']} ({r['mixing_before']} -> {r['mixing_after']})"
+    if r["mixing_after"] < 0.3:
+        return (f"Batches still largely separated after {r['method']} (mixing {r['mixing_after']}); "
+                "try another method or check that the batch column is right")
+
 # --------------------------------------------------------------------------- tools
 
 @registry.register(
@@ -249,8 +337,11 @@ def load_data(ws: Workspace, path: str, fmt: str = "auto", reload: bool = False)
     ws.adata = ad
     ws.history = ["load_data"]
     ws.source_path = str(p)
+    batchy = {c: int(ad.obs[c].nunique()) for c in ad.obs.columns
+              if 1 < ad.obs[c].nunique() <= max(2, ad.n_obs // 50)}
     return {"n_cells": int(ad.n_obs), "n_genes": int(ad.n_vars),
-            "obs_columns": list(ad.obs.columns)[:30], "example_genes": list(ad.var_names[:10])}
+            "obs_columns": list(ad.obs.columns)[:30], "possible_batch_columns": batchy,
+            "example_genes": list(ad.var_names[:10])}
 
 
 @registry.register(
@@ -331,11 +422,134 @@ def embed(ws: Workspace, n_pcs: int = 30, n_neighbors: int = 15) -> dict:
     sc.tl.pca(tmp, n_comps=n_pcs)
     ad.obsm["X_pca"] = tmp.obsm["X_pca"]
     ad.uns["pca"] = tmp.uns["pca"]
+    for k in [k for k in ad.obsm if k.startswith("X_pca_") or k == "X_scanorama"]:
+        del ad.obsm[k]  # a fresh embedding invalidates any earlier batch correction
+    ad.uns.pop("integration", None)
     sc.pp.neighbors(ad, n_neighbors=n_neighbors, n_pcs=n_pcs, use_rep="X_pca")
     sc.tl.umap(ad, random_state=0)
     vr = ad.uns["pca"]["variance_ratio"]
     return {"n_pcs": n_pcs, "var_explained_first5": [_r(v) for v in vr[:5]],
             "cum_var_explained": _r(vr.sum())}
+
+
+INTEGRATION_METHODS = ("harmony", "mnn", "combat", "scanorama", "bbknn")
+
+
+@registry.register(
+    "Correct batch/donor effects, then rebuild the kNN graph and UMAP. Run after embed and before "
+    "cluster when cells come from several donors, samples or batches. Methods: 'harmony' (corrects "
+    "PCA; default), 'mnn' (mutual-nearest-neighbour correction in PCA; good when batches barely "
+    "overlap), 'combat' (corrects gene expression, then redoes PCA; for mild, uniform shifts), "
+    "'scanorama' (MNN-based stitching), 'bbknn' (batch-balanced neighbour graph, no corrected "
+    "embedding). Reports batch mixing on the clustering graph before and after (0 = separated, "
+    "1 = fully mixed), so methods can be compared.",
+    {"batch_key": "obs column identifying the batch (e.g. 'donor_id', 'sample_id')",
+     "method": "One of harmony, mnn, combat, scanorama, bbknn",
+     "theta": "Harmony diversity penalty (default 2)",
+     "n_neighbors": "kNN graph neighbours for the rebuilt graph"},
+    modality="any", requires=["embed"], invariants=[inv_mixing_improved])
+def integrate(ws: Workspace, batch_key: str, method: str = "harmony", theta: float = 2.0,
+              n_neighbors: int = 15) -> dict:
+    import anndata as ad_module
+    import scanpy as sc
+    ad = ws.adata
+    method = method.lower().strip()
+    if method not in INTEGRATION_METHODS:
+        raise ToolError(f"Unknown method '{method}'. Use one of {INTEGRATION_METHODS}.")
+    if batch_key not in ad.obs:
+        cand = [c for c in ad.obs.columns if 1 < ad.obs[c].nunique() < ad.n_obs / 20]
+        raise ToolError(f"'{batch_key}' not in obs. Candidate batch columns: {cand[:15]}")
+    b = ad.obs[batch_key].astype(str).values
+    nb = len(np.unique(b))
+    if nb < 2:
+        raise ToolError(f"'{batch_key}' has a single value; nothing to integrate.")
+    # mixing before: on the PCA graph from embed
+    if "X_pca_uncorrected" not in ad.obsm:
+        ad.obsm["X_pca_uncorrected"] = ad.obsm["X_pca"].copy()
+    sc.pp.neighbors(ad, n_neighbors=n_neighbors, use_rep="X_pca_uncorrected")
+    before = graph_mixing(ad, batch_key)
+    notes: dict[str, Any] = {}
+    X = ad.obsm["X_pca_uncorrected"]
+
+    if method == "harmony":
+        try:
+            import harmonypy
+        except ImportError:
+            raise ToolError("harmonypy is not installed (pip install harmonypy).")
+        meta = pd.DataFrame({batch_key: b})
+        Z = np.asarray(harmonypy.run_harmony(np.asarray(X, np.float64), meta, [batch_key], theta=theta,
+                                             verbose=False, random_state=0).Z_corr)
+        if np.abs(Z - X).mean() < 1e-6:
+            # Every Harmony cluster was single-batch, so the fitted correction is zero.
+            # Softer assignments (larger sigma) let clusters span batches.
+            Z = np.asarray(harmonypy.run_harmony(np.asarray(X, np.float64), meta, [batch_key], theta=theta,
+                                                 sigma=0.5, verbose=False, random_state=0).Z_corr)
+            notes["fallback"] = ("default Harmony made no correction (batches fully separated in its "
+                                 "clusters); reran with sigma=0.5")
+        rep = "X_pca_harmony"
+        ad.obsm[rep] = Z.astype(np.float32)
+        sc.pp.neighbors(ad, n_neighbors=n_neighbors, use_rep=rep)
+    elif method == "mnn":
+        Z, pairs = mnn_correct(np.asarray(X), b)
+        rep = "X_pca_mnn"
+        ad.obsm[rep] = Z
+        notes["mnn_pairs_per_batch"] = pairs
+        sc.pp.neighbors(ad, n_neighbors=n_neighbors, use_rep=rep)
+    elif method == "combat":
+        tmp = ad[:, ad.var.highly_variable].copy()
+        L = tmp.layers["lognorm"] if "lognorm" in tmp.layers else tmp.X
+        dense = L.toarray() if hasattr(L, "toarray") else np.asarray(L)
+        tmp = ad_module.AnnData(np.array(dense, dtype=np.float64, copy=True),
+                                obs=pd.DataFrame({batch_key: b}, index=tmp.obs_names))
+        sc.pp.combat(tmp, key=batch_key)
+        tmp.X = np.array(tmp.X, dtype=np.float64, copy=True)  # combat can return a read-only view
+        sc.pp.scale(tmp, max_value=10)
+        sc.tl.pca(tmp, n_comps=X.shape[1])
+        rep = "X_pca_combat"
+        ad.obsm[rep] = tmp.obsm["X_pca"]
+        sc.pp.neighbors(ad, n_neighbors=n_neighbors, use_rep=rep)
+    elif method == "scanorama":
+        try:
+            import scanorama
+        except ImportError:
+            raise ToolError("scanorama is not installed (pip install scanorama).")
+        order = np.argsort(b, kind="stable")  # scanorama needs batches contiguous
+        groups = [np.where(b[order] == g)[0] for g in np.unique(b[order])]
+        Xo = np.asarray(X, np.float64)[order]
+        datasets = [Xo[g] for g in groups]
+        genes = [f"pc{i}" for i in range(X.shape[1])]
+        integrated = scanorama.assemble(datasets, verbose=False, knn=20, sigma=15, approx=True, alpha=0.1, ds_names=None) \
+            if hasattr(scanorama, "assemble") else None
+        if integrated is None:
+            raise ToolError("This scanorama version lacks assemble(); upgrade scanorama.")
+        Zo = np.vstack(integrated)
+        Z = np.empty_like(Zo)
+        Z[order] = Zo
+        rep = "X_scanorama"
+        ad.obsm[rep] = Z.astype(np.float32)
+        sc.pp.neighbors(ad, n_neighbors=n_neighbors, use_rep=rep)
+    else:  # bbknn
+        try:
+            import bbknn
+        except ImportError:
+            raise ToolError("bbknn is not installed (pip install bbknn).")
+        per_batch = max(1, int(round(n_neighbors / nb)))
+        bbknn.bbknn(ad, batch_key=batch_key, use_rep="X_pca_uncorrected", neighbors_within_batch=per_batch)
+        rep = "X_pca_uncorrected"
+        notes["neighbors_within_batch"] = per_batch
+        notes["mixing_caveat"] = ("bbknn draws neighbours from every batch by construction, so "
+                                  "mixing_after is high regardless; judge it by whether clusters "
+                                  "stop splitting by batch (e.g. cluster x batch composition)")
+
+    sc.tl.umap(ad, random_state=0)
+    after = graph_mixing(ad, batch_key)
+    ad.obsm["X_pca"] = ad.obsm[rep] if method != "bbknn" else ad.obsm["X_pca_uncorrected"]
+    ad.uns["integration"] = {"method": method, "batch_key": batch_key, "rep": rep}
+    sizes = pd.Series(b).value_counts()
+    out = {"method": method, "batch_key": batch_key, "n_batches": nb, "smallest_batch": int(sizes.min()),
+           "largest_batch": int(sizes.max()), "mixing_before": _r(before), "mixing_after": _r(after)}
+    out.update(notes)
+    return out
 
 
 @registry.register(
@@ -479,6 +693,8 @@ def inspect_state(ws: Workspace) -> dict:
     s: dict[str, Any] = {"loaded": True, "source_path": ws.source_path, "steps_done": ws.history,
                          "n_cells": int(ad.n_obs),
                          "n_genes": int(ad.n_vars), "artifacts": ws.artifacts}
+    if "integration" in ad.uns:
+        s["integration"] = dict(ad.uns["integration"])
     if "leiden" in ad.obs:
         s["n_clusters"] = int(ad.obs["leiden"].nunique())
     if "cell_type" in ad.obs:

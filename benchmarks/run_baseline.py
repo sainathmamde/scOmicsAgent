@@ -22,11 +22,13 @@ def main():
     ap.add_argument("--max-genes", type=int, default=8000)
     ap.add_argument("--max-pct-mt", type=float, default=25.0)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--batch", default=None, help="obs column to integrate on before clustering")
+    ap.add_argument("--method", default="harmony", help="harmony, mnn, combat, scanorama or bbknn")
     a = ap.parse_args()
 
     case = EvalCase.from_json(a.case)
     panel = json.loads(Path(a.panel).read_text())
-    out = Path(a.out or f"benchmarks/results/{case.name}/baseline")
+    out = Path(a.out or f"benchmarks/results/{case.name}/baseline{'_' + a.method if a.batch else ''}")
     mito = "mt-" if "'mt-'" in case.goal else "MT-"
 
     ws = Workspace(out_dir=out)
@@ -36,6 +38,10 @@ def main():
     print(f"QC kept {f['cells_after']:,}/{f['cells_before']:,} cells")
     registry.call("normalize_hvg", {}, ws)
     registry.call("embed", {}, ws)
+    if a.batch:
+        h = registry.call("integrate", {"batch_key": a.batch, "method": a.method}, ws)
+        print(f"{a.method} on {a.batch}: {h['n_batches']} batches, mixing {h['mixing_before']} -> "
+              f"{h['mixing_after']} {h.get('invariant_violations', '')} {h.get('fallback', '')}")
     missing = {ct: [g for g in gs if g not in ws.adata.var_names] for ct, gs in panel.items()}
     missing = {k: v for k, v in missing.items() if v}
     if missing:

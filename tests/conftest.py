@@ -47,3 +47,20 @@ def h5ad_path(tmp_path):
     p = tmp_path / "pbmc_like.h5ad"
     make_pbmc_like().write_h5ad(p)
     return str(p)
+
+
+def make_two_donor(n_per_type=200, seed=1) -> ad.AnnData:
+    """Two donors; donor B has a strong technical shift on a block of genes, so without
+    correction each cell type splits into two donor-specific clusters."""
+    a1 = make_pbmc_like(n_per_type, seed=seed)
+    a2 = make_pbmc_like(n_per_type, seed=seed + 1)
+    a1 = a1[a1.obs.truth != "junk"].copy()
+    a2 = a2[a2.obs.truth != "junk"].copy()
+    rng = np.random.default_rng(seed)
+    X2 = a2.X.toarray()
+    block = rng.choice(np.arange(30, X2.shape[1]), 120, replace=False)
+    X2[:, block] = rng.poisson(X2[:, block] * 2.2 + 0.5)  # partial donor effect, like real data
+    a2.X = sp.csr_matrix(X2.astype(np.float32))
+    a1.obs["donor_id"], a2.obs["donor_id"] = "A", "B"
+    a2.obs_names = [f"b{i}" for i in range(a2.n_obs)]
+    return ad.concat([a1, a2])

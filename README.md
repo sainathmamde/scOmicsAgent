@@ -25,7 +25,7 @@ flowchart LR
 | Agent | Tools | Job |
 |---|---|---|
 | Planner | none | Reads a preview of the data, works out the species and mito prefix, writes a step plan and **checkable acceptance criteria** (e.g. "keeps ≥70% of cells", "no cluster under 0.5% of cells"). |
-| Executor | `load_data`, `qc_summary`, `filter_cells`, `normalize_hvg`, `embed`, `cluster`, `find_markers`, `annotate`, `plot_umap`, `save_data`, `inspect_state` | Runs the plan. Picks QC thresholds from the observed quantiles instead of using defaults, and re-clusters when the clusters look wrong. |
+| Executor | `load_data`, `qc_summary`, `filter_cells`, `normalize_hvg`, `embed`, `integrate`, `cluster`, `find_markers`, `annotate`, `plot_umap`, `save_data`, `inspect_state` | Runs the plan. Picks QC thresholds from the observed quantiles instead of using defaults, and re-clusters when the clusters look wrong. |
 | Reviewer | `inspect_state` only | Checks each criterion against the exact tool outputs. Returns `approve`, or `revise` with concrete instructions. Can run on a different model for a second opinion. |
 | Writer | none | Writes the methods and results using only numbers that appear in the evidence log. |
 
@@ -33,7 +33,7 @@ The Executor and Reviewer loop until the Reviewer approves or `max_rounds` is re
 
 ## Design decisions
 
-- **Typed tools, no free-form code.** The agents can only act through 11 allow-listed functions. Each tool's JSON schema is built from its Python signature, and arguments are checked before anything runs. This keeps runs reproducible and safe to point at shared data on a cluster.
+- **Typed tools, no free-form code.** The agents can only act through 12 allow-listed functions. Each tool's JSON schema is built from its Python signature, and arguments are checked before anything runs. This keeps runs reproducible and safe to point at shared data on a cluster.
 - **Tools return summaries, not data.** A tool returns quantiles, cluster sizes, silhouette scores and marker lists, never the matrix. Context stays small, and the model reasons over the same numbers a person would look at.
 - **Errors go back to the model.** Bad arguments, a missing file, or a step run out of order (e.g. clustering before embedding) come back to the agent as `is_error` tool results with a clear message, so it can fix the call and keep going.
 - **Separate roles with different permissions.** The Reviewer can't change the data, and the Planner and Writer can't call tools. Each agent's tool list is enforced in the loop, not just stated in the prompt.
@@ -82,6 +82,22 @@ Sample trace from the offline demo:
 [executor] -> annotate({})
 [reviewer] {"verdict": "approve", ...}
 ```
+
+## Batch correction
+
+`integrate(batch_key, method)` offers five methods, so the agents can pick one and switch if it doesn't work:
+
+| Method | What it corrects | Good for |
+|---|---|---|
+| `harmony` (default) | PCA embedding | most multi-donor data |
+| `mnn` | PCA embedding, via mutual nearest neighbours (fastMNN-style, built in) | batches that barely overlap |
+| `combat` | gene expression (HVGs), then PCA again | mild, uniform shifts |
+| `scanorama` | PCA embedding, MNN-based stitching | many batches |
+| `bbknn` | the neighbour graph only | fast, no corrected embedding |
+
+Every method reports **batch mixing** before and after, measured the same way: the entropy of donor labels among each cell's neighbours on the clustering graph (0 = separated, 1 = fully mixed). An invariant flags any method that leaves batches separated, and the reviewer sees it. Two caveats are built in. BBKNN mixes neighbours by construction, so its mixing score is marked as not meaningful. If Harmony finds every one of its clusters is single-batch (so its correction is exactly zero), it retries with softer assignments and says so.
+
+On synthetic data with two fully separated donors (ARI 0.60 uncorrected), MNN recovered the cell types perfectly (ARI 1.00), Scanorama reached 0.75 and Harmony 0.71. ComBat and BBKNN didn't improve clustering, and the invariant flagged ComBat.
 
 ## Models
 
@@ -159,7 +175,7 @@ The schema, argument checks and tracing come for free, and the Executor sees the
 scagent/
   llm.py           Anthropic and OpenAI-compatible backends, tool-call recovery, make_llm, ScriptedLLM
   evaluate.py      EvalCase, scoring against published labels, run_benchmark
-  tools.py         Tool registry, schema generation, 11 Scanpy tools, Workspace state
+  tools.py         Tool registry, schema generation, 12 Scanpy tools, Workspace state
   agent.py         ToolAgent loop, error handling, allow-list, Tracer
   orchestrator.py  Planner / Executor / Reviewer / Writer workflow
 tests/             Synthetic data with known cell types; offline tests of the whole system

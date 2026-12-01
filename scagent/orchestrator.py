@@ -26,13 +26,16 @@ Reply with ONLY a JSON object:
 {{"species": "human|mouse|unknown", "mito_prefix": "MT- or mt-",
   "steps": [{{"tool": "<tool name>", "why": "<one line>", "params_hint": {{...}}}}],
   "acceptance_criteria": ["<checkable criterion>", ...]}}
+If the preview shows a donor/sample/batch column with several values, plan an integrate step
+(Harmony) after embed and before cluster, and add a batch-mixing criterion.
 Acceptance criteria must be checkable from tool outputs (e.g. "keeps >=70% of cells",
 "2-25 clusters", "no cluster under 0.5% of cells", "every cluster annotated with margin >= 0.1")."""
 
 EXECUTOR_SYSTEM = """You are the execution agent in a single-cell analysis team. You act only
 through the provided tools. Follow the plan, but use tool outputs to choose parameters:
 load the raw data once and never reload it or any output file (reloading discards all
-progress); pick QC thresholds from the qc_summary quantiles rather than defaults, and re-cluster at a
+progress); pick QC thresholds from the qc_summary quantiles rather than defaults; if load_data reports
+possible_batch_columns (donor, sample, batch), run integrate after embed and before cluster, and re-cluster at a
 different resolution if clusters look over- or under-split. If a tool returns an error,
 read it and fix the call. When finished, reply with a short summary of what you did and
 the key numbers, and do not call further tools."""
@@ -85,8 +88,10 @@ def _preview(path: str) -> dict:
     p = Path(path)
     if p.suffix == ".h5ad":
         a = ad.read_h5ad(p, backed="r")
+        obs = a.obs.to_memory() if hasattr(a.obs, "to_memory") else a.obs
+        batchy = {c: int(obs[c].nunique()) for c in obs.columns if 1 < obs[c].nunique() <= max(2, a.n_obs // 50)}
         out = {"n_cells": a.n_obs, "n_genes": a.n_vars, "obs_columns": list(a.obs.columns)[:20],
-               "example_genes": list(a.var_names[:15])}
+               "possible_batch_columns": batchy, "example_genes": list(a.var_names[:15])}
         a.file.close()
         return out
     return {"path": str(p), "note": "non-h5ad input; inspect after loading"}
