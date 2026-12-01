@@ -68,6 +68,14 @@ SYNONYMS = {
     "natural killer": "nk", "t": "t", "cd4": "cd4 t", "cd8": "cd8 t",
 }
 _DROP = {"cell", "cells", "positive", "type", "alpha", "beta", "mature", "human", "of", "the"}
+TOKEN_SYN = {  # common abbreviations, applied word by word
+    "mono": "monocyte", "monos": "monocyte", "mo": "monocyte", "macro": "macrophage", "mac": "macrophage",
+    "mphi": "macrophage", "dc": "dendritic", "dcs": "dendritic", "cdc": "dendritic", "mk": "megakaryocyte",
+    "mega": "megakaryocyte", "plt": "megakaryocyte", "platelet": "megakaryocyte", "plasmablast": "plasma",
+    "endo": "endothelial", "ec": "endothelial", "fib": "fibroblast", "fibro": "fibroblast",
+    "epi": "epithelial", "neut": "neutrophil", "baso": "basophil", "eos": "eosinophil",
+    "treg": "regulatory t", "tregs": "regulatory t", "nkt": "nk t", "ilc": "innate lymphoid",
+}
 
 
 def _norm(s: str) -> str:
@@ -76,7 +84,8 @@ def _norm(s: str) -> str:
     x = s.lower().replace("+", " ").replace("_", " ").replace("-", " ").replace("/", " ")
     x = _re.sub(r"[^a-z0-9 ]", " ", x)
     words = [w[:-1] if len(w) > 3 and w.endswith("s") else w for w in x.split() if w not in _DROP]
-    x = " ".join(words)
+    words = [TOKEN_SYN.get(w, w) for w in words]
+    x = " ".join(" ".join(words).split())
     return SYNONYMS.get(x, x)
 
 

@@ -246,9 +246,11 @@ def test_label_matching_handles_agent_naming():
     pred = pd.Series(["CD4 T", "CD4 T naive", "CD4 T memory", "CD8 T cell", "CD14 monocyte",
                       "FCGR3A monocyte", "B cell", "NK cell", "Dendritic cell", "Platelet",
                       "Unresolved (NK cell?)", "Hepatocyte", "Memory CD4 T", "Naive CD4+ T cells",
-                      "CD14+ classical monocyte", "Effector CD8 T", "T cell"])
+                      "CD14+ classical monocyte", "Effector CD8 T", "T cell",
+                      "CD14 Mono", "FCGR3A Mono", "pDC", "Mk", "NK"])
     got = list(map_labels(pred, truth, {}))
     assert got == ["CD4 T cells", "CD4 T cells", "CD4 T cells", "CD8 T cells", "CD14+ Monocytes",
                    "FCGR3A+ Monocytes", "B cells", "NK cells", "Dendritic cells", "Megakaryocytes",
                    "Unresolved (NK cell?)", "Hepatocyte", "CD4 T cells", "CD4 T cells",
-                   "CD14+ Monocytes", "CD8 T cells", "T cell"]
+                   "CD14+ Monocytes", "CD8 T cells", "T cell",
+                   "CD14+ Monocytes", "FCGR3A+ Monocytes", "pDC", "Megakaryocytes", "NK cells"]
