@@ -43,7 +43,10 @@ The Executor and Reviewer loop until the Reviewer approves or `max_rounds` is re
 
 ## Quick start
 
+Requires Python 3.12 or newer (3.13 recommended; older scanpy releases break on large datasets with current scipy/umap).
+
 ```bash
+conda create -n scagent python=3.13 && conda activate scagent
 pip install -e ".[dev]"
 export ANTHROPIC_API_KEY=...          # or serve an open model, see Models below
 python -m scagent run data.h5ad --goal "QC, cluster and annotate cell types" --out results/

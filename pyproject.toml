@@ -7,13 +7,13 @@ name = "scagent"
 version = "0.1.0"
 description = "Multi-agent, tool-using LLM system for single-cell RNA-seq analysis"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "Sainath Mamde" }]
 license = { text = "MIT" }
 dependencies = [
   "anthropic>=0.40",
   "openai>=1.40",
-  "scanpy>=1.11",
+  "scanpy>=1.12",
   "scipy",
   "pynndescent",
   "anndata",
