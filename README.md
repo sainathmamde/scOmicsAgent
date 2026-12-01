@@ -8,6 +8,8 @@ You give it a dataset and a goal ("QC, cluster and annotate the immune cells"). 
 python -m scagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell types"
 ```
 
+**First result (PBMC 3k, published 8-type annotation):** Claude Sonnet 5.5 agents with a Claude Opus 5.5 reviewer reached **95.0% label accuracy, 0.934 macro-F1**, above the best expert-tuned fixed pipeline (93.8%, 0.926). They chose their own QC thresholds, resolution and marker panel. Details are in [`benchmarks/pbmc3k`](benchmarks/pbmc3k).
+
 ## How it works
 
 ```mermaid

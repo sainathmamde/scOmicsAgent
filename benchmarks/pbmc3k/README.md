@@ -47,8 +47,23 @@ for spec in ["claude", "qwen"]:
     print(run_benchmark([case], lambda d: Orchestrator(make_llm(spec), d), f"benchmarks/pbmc3k/results/{spec}"))
 ```
 
-| Model | Approved | Review rounds | Label accuracy | Macro-F1 | ARI | Tokens |
-|---|---|---|---|---|---|---|
-| baseline (best fixed setting) | – | – | 0.938 | 0.926 | 0.628 | 0 |
-| Claude Sonnet | | | | | | |
-| Qwen3.8-27B | | | | | | |
+| Setup | Approved | Review rounds | Label accuracy | Macro-F1 | ARI | Retention | Tokens |
+|---|---|---|---|---|---|---|---|
+| Baseline (best fixed setting) | – | – | 0.938 | 0.926 | 0.628 | 1.000 | 0 |
+| Sonnet 5.5 (all agents) | yes | 1 | 0.939 | 0.810 | 0.629 | 0.990 | 116,586 |
+| **Sonnet 5.5 + Opus 5.5 reviewer** | yes | 1 | **0.950** | **0.934** | **0.655** | 0.993 | 75,015 |
+
+*Single runs, Dec 1, 2026. The agents were given only the goal sentence above: no resolution, marker panel or QC thresholds.*
+
+Per-class recall:
+
+| | B | CD14+ mono | CD4 T | CD8 T | DC | FCGR3A+ mono | Megakaryocytes | NK |
+|---|---|---|---|---|---|---|---|---|
+| Baseline | 0.99 | 0.90 | 0.97 | 0.83 | 0.95 | 0.94 | 0.93 | 0.96 |
+| Sonnet | 0.99 | 0.89 | 0.97 | 0.84 | 0.90 | 0.99 | **0.00** | 0.97 |
+| Sonnet + Opus reviewer | 0.99 | 0.99 | 0.97 | 0.83 | 0.87 | 0.87 | 0.85 | 0.97 |
+
+**Takeaways so far.**
+- Both setups chose QC thresholds from the data (about 99% of cells kept) and settled on 9 clusters without being told a resolution. The baseline needed resolution 1.0 to separate the subtypes. The Opus-reviewed run reached a comparable split at 0.8.
+- The Sonnet-only run lost the 15-cell megakaryocyte population, which pulls its macro-F1 down even though its overall accuracy matches the baseline. The Opus-reviewed run kept and correctly named it, and beat the baseline on accuracy, macro-F1 and ARI.
+- These are single runs. LLM runs vary, so repeated runs with error bars come next.
