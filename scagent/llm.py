@@ -36,8 +36,8 @@ class LLMResponse:
 class AnthropicLLM:
     """Claude via the Messages API with native tool use."""
 
-    def __init__(self, model: str | None = None, max_tokens: int = 4096,
-                 temperature: float = 0.0, max_retries: int = 4):
+    def __init__(self, model: str | None = None, max_tokens: int = 8192,
+                 temperature: float | None = None, max_retries: int = 4):
         import anthropic
 
         self.client = anthropic.Anthropic()
@@ -49,8 +49,9 @@ class AnthropicLLM:
 
     def __call__(self, system: str, messages: list[dict], tools: list[dict] | None = None) -> LLMResponse:
         kwargs: dict[str, Any] = dict(model=self.model, max_tokens=self.max_tokens,
-                                      temperature=self.temperature, system=system,
-                                      messages=messages)
+                                      system=system, messages=messages)
+        if self.temperature is not None:  # newer models/SDKs reject temperature; only send if asked
+            kwargs["temperature"] = self.temperature
         if tools:
             kwargs["tools"] = tools
         delay = 2.0
@@ -58,6 +59,12 @@ class AnthropicLLM:
             try:
                 resp = self.client.messages.create(**kwargs)
                 break
+            except TypeError as e:  # SDK doesn't know an optional argument: drop it and retry
+                bad = next((k for k in ("temperature",) if k in kwargs and k in str(e)), None)
+                if bad is None:
+                    raise
+                kwargs.pop(bad)
+                continue
             except (self._anthropic.RateLimitError, self._anthropic.APIConnectionError,
                     self._anthropic.InternalServerError):
                 if attempt == self.max_retries:
