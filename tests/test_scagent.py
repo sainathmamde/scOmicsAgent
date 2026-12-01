@@ -254,3 +254,24 @@ def test_label_matching_handles_agent_naming():
                    "Unresolved (NK cell?)", "Hepatocyte", "CD4 T cells", "CD4 T cells",
                    "CD14+ Monocytes", "CD8 T cells", "T cell",
                    "CD14+ Monocytes", "FCGR3A+ Monocytes", "pDC", "Megakaryocytes", "NK cells"]
+
+
+def test_sparse_array_getnnz_shim():
+    import numpy as np
+    import scipy.sparse as sp
+    import scagent  # noqa: F401  (applies the patch)
+    a = sp.csr_array(np.array([[1, 0, 2], [0, 0, 3]]))
+    assert list(a.getnnz(axis=1)) == [2, 1] and list(a.getnnz(axis=0)) == [1, 0, 2] and a.getnnz() == 3
+
+
+def test_embed_on_large_dataset(tmp_path):
+    """>4k cells takes scanpy's approximate-neighbors path (the one that broke on a real run)."""
+    from conftest import make_pbmc_like
+    p = tmp_path / "big.h5ad"
+    make_pbmc_like(n_per_type=1200).write_h5ad(p)
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": str(p)}), ("qc_summary", {}),
+                    ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {}), ("cluster", {"resolution": 0.3})]:
+        registry.call(name, a, ws)
+    assert ws.adata.n_obs == 4800 and "X_umap" in ws.adata.obsm
