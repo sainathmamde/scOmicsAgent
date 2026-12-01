@@ -81,10 +81,16 @@ def _norm(s: str) -> str:
 
 
 def map_labels(pred: pd.Series, truth_names: set[str], label_map: dict[str, str]) -> pd.Series:
-    """Explicit map, then normalized exact match, then longest normalized prefix
-    ('CD4 T naive' -> 'CD4 T cells'). Unmatched labels are kept as-is (scored wrong)."""
+    """Map agent labels onto published names.
+
+    Order: explicit label_map; normalized exact match; then token containment: the
+    published name whose tokens are all present in the agent label, preferring the one
+    with the most tokens ('Memory CD4 T' -> 'CD4 T cells', 'CD14+ classical monocyte' ->
+    'CD14+ Monocytes'). Ties between different published names stay unmatched, as do
+    'Unresolved' calls. Unmatched labels are scored wrong and reported.
+    """
     lookup = {_norm(t): t for t in truth_names}
-    keys = sorted(lookup, key=len, reverse=True)
+    toks = {k: set(k.split()) for k in lookup}
 
     def f(x: str) -> str:
         if x in label_map:
@@ -94,10 +100,13 @@ def map_labels(pred: pd.Series, truth_names: set[str], label_map: dict[str, str]
         n = _norm(x)
         if n in lookup:
             return lookup[n]
-        for k in keys:
-            if n.startswith(k + " "):
-                return lookup[k]
-        return x
+        pt = set(n.split())
+        hits = [(len(t), k) for k, t in toks.items() if t and t <= pt]
+        if not hits:
+            return x
+        best = max(h[0] for h in hits)
+        top = {k for size, k in hits if size == best}
+        return lookup[top.pop()] if len(top) == 1 else x
     return pred.astype(str).map(f)
 
 
@@ -241,14 +250,22 @@ def run_repeats(case: EvalCase, setups: dict, n: int, out_root: str | Path,
             print(f"[{name} rep{rep}] approved={row.get('approved')} acc={row.get('label_accuracy')} "
                   f"f1={row.get('macro_f1')} ari={row.get('ari')} ${cost['usd']:.3f}  (total ${spent:.2f})")
     runs = pd.DataFrame(rows)
+    summ = summarize(runs, out_root)
+    return runs, summ
+
+
+def summarize(runs: pd.DataFrame, out_root: str | Path) -> pd.DataFrame:
     metrics = [c for c in ["label_accuracy", "macro_f1", "ari", "nmi", "retention", "review_rounds",
                            "tokens", "usd"] if c in runs]
     summ = runs.groupby("setup")[metrics].agg(["mean", "std", "min", "max"]).round(3)
     summ[("approved", "rate")] = runs.groupby("setup")["approved"].mean().round(2)
     summ[("runs", "n")] = runs.groupby("setup").size()
     out_root.mkdir(parents=True, exist_ok=True)
-    runs.drop(columns=[c for c in ["per_class_recall", "unmapped_pred_labels"] if c in runs]).to_csv(
-        out_root / "runs.csv", index=False)
+    flat = runs.copy()
+    if "unmapped_pred_labels" in flat:
+        flat["unmapped_pred_labels"] = flat["unmapped_pred_labels"].apply(
+            lambda v: "; ".join(v) if isinstance(v, list) else "")
+    flat.drop(columns=[c for c in ["per_class_recall"] if c in flat]).to_csv(out_root / "runs.csv", index=False)
     summ.to_csv(out_root / "summary.csv")
     lines = ["| Setup | n | Approved | Accuracy | Macro-F1 | ARI | Cost/run |", "|---|---|---|---|---|---|---|"]
     for name in summ.index:
@@ -257,4 +274,32 @@ def run_repeats(case: EvalCase, setups: dict, n: int, out_root: str | Path,
         lines.append(f"| {name} | {int(summ.loc[name, ('runs', 'n')])} | {summ.loc[name, ('approved', 'rate')]:.0%} | "
                      f"{g('label_accuracy')} | {g('macro_f1')} | {g('ari')} | ${summ.loc[name, ('usd', 'mean')]:.2f} |")
     (out_root / "summary.md").write_text("\n".join(lines) + "\n")
-    return runs, summ
+    return summ
+
+
+def rescore_repeats(out_root: str | Path, case: EvalCase) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Re-score every run under out_root/<setup>/rep*/ (e.g. after a scoring fix) and
+    rebuild runs.csv / summary.md. Costs and approval come from the original runs."""
+    out_root = Path(out_root)
+    old = pd.read_csv(out_root / "runs.csv") if (out_root / "runs.csv").exists() else None
+    rows = []
+    for run_dir in sorted(out_root.glob(f"*/rep*/{case.name}")):
+        setup, rep = run_dir.parent.parent.name, int(run_dir.parent.name[3:])
+        if not (run_dir / "processed.h5ad").exists():
+            continue
+        s = rescore(run_dir, case)
+        row = {"setup": setup, "rep": rep} | s
+        if old is not None:
+            m = old[(old.setup == setup) & (old.rep == rep)]
+            if len(m):
+                for k in ("usd", "approved", "review_rounds", "tokens"):
+                    if k in m:
+                        row[k] = m.iloc[0][k]
+        rows.append(row)
+    runs = pd.DataFrame(rows)
+    flat = runs.copy()
+    if "unmapped_pred_labels" in flat:
+        flat["unmapped_pred_labels"] = flat["unmapped_pred_labels"].apply(
+            lambda v: "; ".join(v) if isinstance(v, list) else "")
+    flat.drop(columns=[c for c in ["per_class_recall"] if c in flat]).to_csv(out_root / "runs.csv", index=False)
+    return runs, summarize(runs, out_root)

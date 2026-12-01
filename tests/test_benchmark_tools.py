@@ -104,3 +104,16 @@ def test_run_repeats_and_cost(tmp_path, h5ad_path):
     assert "| a | 2 | 100% |" in md
     t = trace_cost(tmp_path / "rep" / "a" / "rep1" / "syn" / "trace.jsonl", {"default": "claude-sonnet-5-5"})
     assert t["usd"] == a_cost and "executor" in t["by_agent"]
+
+
+def test_rescore_repeats_rebuilds_summary(tmp_path, h5ad_path):
+    from scagent import rescore_repeats
+    from test_scagent import simulated_team
+    case = EvalCase("syn", h5ad_path, "g", truth_key="truth", ignore_labels=["junk"])
+    def make(d):
+        policy, _ = simulated_team(h5ad_path)
+        return Orchestrator(ScriptedLLM(policy), d, verbose=False)
+    run_repeats(case, {"a": (make, {"default": "claude-sonnet-5-5"})}, 2, tmp_path / "r")
+    runs, summ = rescore_repeats(tmp_path / "r", case)
+    assert len(runs) == 2 and (runs.label_accuracy > 0.95).all()
+    assert (tmp_path / "r" / "summary.md").read_text().count("| a |") == 1
