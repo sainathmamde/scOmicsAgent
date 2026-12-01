@@ -354,3 +354,29 @@ def test_integrate_switching_and_errors(tmp_path):
         registry.call("integrate", {"batch_key": "nope"}, ws)
     registry.call("embed", {"n_pcs": 20}, ws)   # fresh embedding clears old correction
     assert "integration" not in ws.adata.uns and "X_pca_mnn" not in ws.adata.obsm
+
+
+def test_refine_clusters_splits_merged_types(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}),
+                    ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}),
+                    ("cluster", {"resolution": 0.3})]:
+        registry.call(name, a, ws)
+    # simulate an under-clustered result: T and NK cells share cluster "0", B and Mono share "1"
+    merge = {"T cell": "0", "NK cell": "0", "B cell": "1", "Monocyte": "1"}
+    ws.adata.obs["leiden"] = ws.adata.obs.truth.astype(str).map(merge).astype("category")
+    ann = registry.call("annotate", {}, ws)
+    acc_before = (ws.adata.obs.cell_type.astype(str) == ws.adata.obs.truth.astype(str)).mean()
+    assert acc_before < 0.6
+    r = registry.call("refine_clusters", {"cluster_ids": ["0", "1"], "resolution": 0.3}, ws)
+    assert set(r["split"]) == {"0", "1"} and r["n_clusters"] >= 4 and "cell_type" not in ws.adata.obs
+    labels = set(ws.adata.obs.leiden.astype(str))
+    assert all(l.startswith(("0,", "1,")) for l in labels)          # each split separately
+    for sub, g in ws.adata.obs.groupby("leiden", observed=True):    # children stay within parent
+        assert set(g.truth.astype(str)) <= ({"T cell", "NK cell"} if sub.startswith("0,") else {"B cell", "Monocyte"})
+    registry.call("annotate", {}, ws)
+    acc_after = (ws.adata.obs.cell_type.astype(str) == ws.adata.obs.truth.astype(str)).mean()
+    assert acc_after > 0.95
+    with pytest.raises(ToolError, match="Unknown cluster ids"):
+        registry.call("refine_clusters", {"cluster_ids": ["999"]}, ws)

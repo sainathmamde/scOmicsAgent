@@ -41,3 +41,18 @@ Weakest class: non-classical monocytes (recall 0.46), confused with CD14+ monocy
 - **Cost** was 4–8× a PBMC run ($1.08–3.96), from long tool outputs at 20–40 clusters and three review rounds per run.
 
 **Changes since round 1:** batch correction (`integrate`: harmony, mnn, combat, scanorama, bbknn, each with a batch-mixing check); the case keeps donor and sample columns so the agents can see them; prompt caching and shorter tool outputs to cut cost.
+
+## Does batch correction help the baseline? (Dec 1, 2026)
+
+Same fixed pipeline and marker panel, with `integrate` on `donor_id` (6 donors) before clustering; best resolution of 0.3–2.0:
+
+| Method | Mixing (0.372 before) | Best res | Accuracy | Macro-F1 | ARI |
+|---|---|---|---|---|---|
+| none | – | 1.0 | 0.804 | 0.852 | 0.463 |
+| harmony | 0.587 | 2.0 | 0.798 | **0.865** | 0.364 |
+| mnn | 0.513 | 2.0 | 0.768 | 0.839 | 0.330 |
+| combat | 0.214 (worse; flagged) | 2.0 | 0.806 | 0.846 | 0.258 |
+| scanorama | 0.532 | 2.0 | 0.752 | 0.798 | 0.133 |
+| bbknn | ~1 (by construction) | 1.5 | 0.797 | 0.851 | 0.378 |
+
+**Donor effects are moderate and aren't the bottleneck.** No method moves accuracy by more than a couple of points. What does matter is resolution: almost every best result came at 2.0 (about 40 clusters), because one-label-per-cluster annotation needs pure clusters. The agents in round 1 aimed for about 13 clusters (one per published type) and merged types. Next fix: let agents split mixed clusters (`refine_clusters`) and tell them several clusters may share a label.

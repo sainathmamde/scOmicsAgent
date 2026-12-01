@@ -231,7 +231,8 @@ def graph_mixing(ad, batch_key: str, n_sample: int = 5000) -> float:
         p = np.bincount(codes[nb], minlength=len(cats)) / len(nb)
         p = p[p > 0]
         ent.append(-(p * np.log(p)).sum())
-    return float(np.mean(ent) / h_max) if ent and h_max > 0 else 0.0
+    # Normalizing by the global composition can exceed 1 when donors are unequal; cap it.
+    return float(min(1.0, np.mean(ent) / h_max)) if ent and h_max > 0 else 0.0
 
 
 def mnn_correct(X: np.ndarray, batches: np.ndarray, k: int = 20, smooth_k: int = 50) -> tuple[np.ndarray, dict]:
@@ -578,6 +579,43 @@ def cluster(ws: Workspace, resolution: float = 0.5) -> dict:
     else:  # keep large outputs short: compact string instead of a 40-key object
         out["sizes"] = " ".join(f"{k}:{v}" for k, v in sizes.items())
     return out
+
+
+@registry.register(
+    "Split selected clusters into sub-clusters (Leiden restricted to those clusters) without "
+    "changing the others. Use it when a cluster looks like a mix of cell types: a low-confidence "
+    "annotation, a runner-up type close behind, or markers of two types in one cluster. "
+    "Sub-clusters are named like '3,0', '3,1'. Re-run annotate afterwards. Several clusters may "
+    "end up with the same label; that is expected.",
+    {"cluster_ids": "Clusters to split, e.g. [\"3\", \"7\"]",
+     "resolution": "Leiden resolution used inside each selected cluster (default 0.5)"},
+    modality="any", requires=["cluster"])
+def refine_clusters(ws: Workspace, cluster_ids: list, resolution: float = 0.5) -> dict:
+    import scanpy as sc
+    ad = ws.adata
+    ids = [str(c) for c in cluster_ids]
+    cats = [str(c) for c in ad.obs["leiden"].cat.categories]
+    bad = [c for c in ids if c not in cats]
+    if bad:
+        raise ToolError(f"Unknown cluster ids {bad}. Current clusters: {cats}")
+    before = {c: int((ad.obs["leiden"].astype(str) == c).sum()) for c in ids}
+    lab = ad.obs["leiden"].astype(str).copy()
+    for c in ids:  # one at a time: scanpy's restrict_to merges all listed clusters into one group
+        tmp_key = "_refine_tmp"
+        sc.tl.leiden(ad, resolution=resolution, restrict_to=("leiden", [c]), key_added=tmp_key,
+                     random_state=0, flavor="igraph", n_iterations=2, directed=False)
+        sub = ad.obs[tmp_key].astype(str)
+        mask = (lab == c).values
+        lab[mask] = [f"{c},{x.split(',', 1)[1]}" if "," in x else c for x in sub[mask]]
+        del ad.obs[tmp_key]
+    split = {}
+    for c in ids:
+        subs = lab[lab.str.startswith(c + ",")].value_counts()
+        split[c] = {k: int(v) for k, v in subs.sort_index().items()} or {c: before[c]}
+    ad.obs["leiden"] = lab.astype("category")
+    ad.obs.drop(columns=["cell_type"], errors="ignore", inplace=True)
+    return {"split": split, "n_clusters": int(ad.obs["leiden"].nunique()),
+            "note": "cell_type labels were cleared; run annotate again"}
 
 
 @registry.register(
