@@ -1,4 +1,10 @@
 """scAgent: a multi-agent, tool-using LLM system for single-cell RNA-seq analysis."""
+import warnings as _w
+
+for _cat in (FutureWarning, DeprecationWarning):
+    _w.filterwarnings("ignore", category=_cat)
+_w.filterwarnings("ignore", message=".*zero-centering a sparse.*")
+_w.filterwarnings("ignore", message=".*Moving element from .uns.*")
 from .agent import AgentResult, ToolAgent, Tracer, extract_json
 from .evaluate import EvalCase, run_benchmark, score
 from .llm import AnthropicLLM, LLMResponse, OpenAICompatLLM, ScriptedLLM, ToolCall, make_llm

@@ -32,6 +32,7 @@ class Workspace:
     history: list[str] = field(default_factory=list)  # completed steps, in order
     artifacts: list[str] = field(default_factory=list)  # files written
     violations: list[dict] = field(default_factory=list)  # invariant failures, for the reviewer
+    source_path: str = ""  # raw input, so later rounds can always find it
     modality: str = "rna"
 
     def require(self, step: str):
@@ -213,10 +214,17 @@ def inv_annotation(max_unresolved_frac: float = 0.25):
 
 @registry.register(
     "Load a single-cell dataset (.h5ad, 10x .h5, or 10x mtx directory). Must be called first.",
-    {"path": "Path to the dataset", "fmt": "One of 'auto', 'h5ad', '10x_h5', '10x_mtx'"},
+    {"path": "Path to the raw-count dataset", "fmt": "One of 'auto', 'h5ad', '10x_h5', '10x_mtx'",
+     "reload": "Set true only to discard all progress and start over from raw data"},
     modality="any", requires=[], invariants=[])
-def load_data(ws: Workspace, path: str, fmt: str = "auto") -> dict:
+def load_data(ws: Workspace, path: str, fmt: str = "auto", reload: bool = False) -> dict:
     import scanpy as sc
+    import scipy.sparse as sp
+    if ws.adata is not None and not reload:
+        raise ToolError(
+            f"A dataset is already loaded from {ws.source_path} and processed through {ws.history}. "
+            "Loading again would reset all steps. Continue from the current state instead "
+            "(re-run cluster/annotate as needed). Pass reload=true only to start over from raw data.")
     p = Path(path)
     if not p.exists():
         raise ToolError(f"Path not found: {path}")
@@ -230,10 +238,17 @@ def load_data(ws: Workspace, path: str, fmt: str = "auto") -> dict:
         ad = sc.read_10x_mtx(p)
     else:
         raise ToolError(f"Unsupported fmt '{fmt}'")
+    sample = ad.X[: min(500, ad.n_obs)]
+    vals = sample.data if sp.issparse(sample) else np.asarray(sample).ravel()
+    if vals.size and ((vals < 0).any() or not np.allclose(vals, np.round(vals))):
+        raise ToolError(
+            f"{path} does not contain raw counts (found negative or non-integer values). "
+            f"Load the raw-count file instead{' (' + ws.source_path + ')' if ws.source_path else ''}.")
     ad.var_names_make_unique()
     ad.layers["counts"] = ad.X.copy()
     ws.adata = ad
     ws.history = ["load_data"]
+    ws.source_path = str(p)
     return {"n_cells": int(ad.n_obs), "n_genes": int(ad.n_vars),
             "obs_columns": list(ad.obs.columns)[:30], "example_genes": list(ad.var_names[:10])}
 
@@ -294,6 +309,7 @@ def normalize_hvg(ws: Workspace, target_sum: float = 1e4, n_top_genes: int = 200
     ad.X = ad.layers["counts"].copy()
     sc.pp.normalize_total(ad, target_sum=target_sum)
     sc.pp.log1p(ad)
+    ad.layers["lognorm"] = ad.X.copy()
     n_top = min(n_top_genes, ad.n_vars)
     sc.pp.highly_variable_genes(ad, n_top_genes=n_top, flavor="seurat")
     return {"n_hvg": int(ad.var.highly_variable.sum()),
@@ -306,12 +322,16 @@ def normalize_hvg(ws: Workspace, target_sum: float = 1e4, n_top_genes: int = 200
     modality="rna", requires=['normalize_hvg'], invariants=[inv_embedding])
 def embed(ws: Workspace, n_pcs: int = 30, n_neighbors: int = 15) -> dict:
     import scanpy as sc
-    ws.require("normalize_hvg")
     ad = ws.adata
-    n_pcs = int(min(n_pcs, ad.n_vars - 1, ad.n_obs - 1))
-    sc.pp.scale(ad, max_value=10)
-    sc.tl.pca(ad, n_comps=n_pcs, mask_var="highly_variable")
-    sc.pp.neighbors(ad, n_neighbors=n_neighbors, n_pcs=n_pcs)
+    n_pcs = int(min(n_pcs, ad.var.highly_variable.sum() - 1, ad.n_obs - 1))
+    # Scale a copy of the HVGs only. X keeps log-normalized values for markers and scoring.
+    tmp = ad[:, ad.var.highly_variable].copy()
+    tmp.X = tmp.X.toarray() if hasattr(tmp.X, "toarray") else tmp.X
+    sc.pp.scale(tmp, max_value=10)
+    sc.tl.pca(tmp, n_comps=n_pcs)
+    ad.obsm["X_pca"] = tmp.obsm["X_pca"]
+    ad.uns["pca"] = tmp.uns["pca"]
+    sc.pp.neighbors(ad, n_neighbors=n_neighbors, n_pcs=n_pcs, use_rep="X_pca")
     sc.tl.umap(ad, random_state=0)
     vr = ad.uns["pca"]["variance_ratio"]
     return {"n_pcs": n_pcs, "var_explained_first5": [_r(v) for v in vr[:5]],
@@ -350,7 +370,8 @@ def find_markers(ws: Workspace, n_genes: int = 8) -> dict:
     import scanpy as sc
     ws.require("cluster")
     ad = ws.adata
-    sc.tl.rank_genes_groups(ad, "leiden", method="wilcoxon", use_raw=False)
+    sc.tl.rank_genes_groups(ad, "leiden", method="wilcoxon", use_raw=False,
+                            layer="lognorm" if "lognorm" in ad.layers else None)
     out = {}
     for cl in ad.obs["leiden"].cat.categories:
         df = sc.get.rank_genes_groups_df(ad, group=cl).head(n_genes)
@@ -362,36 +383,61 @@ def find_markers(ws: Workspace, n_genes: int = 8) -> dict:
     "Score clusters against a marker panel and assign each cluster its best cell type. "
     "Pass marker_json to override the built-in panel. Low-confidence clusters are flagged.",
     {"marker_json": "Optional JSON object {cell_type: [genes]}; empty uses the built-in panel",
-     "min_margin": "Minimum score gap between best and second-best type to call it confident"},
+     "min_margin": "Minimum gap (in z-score units) between best and runner-up type to call it confident"},
     modality="rna", requires=['cluster'], invariants=[inv_annotation()])
-def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.1) -> dict:
-    import scanpy as sc
+def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.3) -> dict:
+    """Cluster-level marker scoring.
+
+    For each marker gene, take its mean log-normalized expression per cluster and z-score
+    it across clusters. A cell type's score in a cluster is the mean z of its markers.
+    Z-scoring per gene stops highly expressed genes from outvoting weak but specific
+    markers (e.g. CD8A vs LDHB).
+    """
+    import scipy.sparse as sp
     ws.require("cluster")
     ad = ws.adata
-    panel = json.loads(marker_json) if marker_json else DEFAULT_MARKERS
-    scored = []
-    for ct, genes in panel.items():
-        g = [x for x in genes if x in ad.var_names]
-        if len(g) < 1:
-            continue
-        key = f"score_{ct}"
-        sc.tl.score_genes(ad, g, score_name=key, use_raw=False, random_state=0)
-        scored.append((ct, key))
-    if not scored:
+    try:
+        panel = json.loads(marker_json) if marker_json else DEFAULT_MARKERS
+    except json.JSONDecodeError as e:
+        raise ToolError(f"marker_json is not valid JSON: {e}")
+    X = ad.layers["lognorm"] if "lognorm" in ad.layers else ad.X
+    labels = ad.obs["leiden"]
+    clusters = list(labels.cat.categories)
+    genes = sorted({g for gs in panel.values() for g in gs if g in ad.var_names})
+    if not genes:
         raise ToolError("None of the panel genes are in this dataset; pass a matching marker_json.")
-    means = ad.obs.groupby("leiden", observed=True)[[k for _, k in scored]].mean()
-    means.columns = [ct for ct, _ in scored]
+    gidx = [ad.var_names.get_loc(g) for g in genes]
+    means = []
+    for cl in clusters:
+        sub = X[(labels == cl).values][:, gidx]
+        means.append(np.asarray(sub.mean(0)).ravel() if sp.issparse(sub) else sub.mean(0))
+    M = pd.DataFrame(np.vstack(means), index=clusters, columns=genes)
+    Z = (M - M.mean()) / M.std(ddof=0).replace(0, np.nan)
+    Z = Z.fillna(0)
+    used, missing = {}, {}
+    for ct, gs in panel.items():
+        g = [x for x in gs if x in genes]
+        if g:
+            used[ct] = g
+        missing_g = [x for x in gs if x not in ad.var_names]
+        if missing_g:
+            missing[ct] = missing_g
+    S = pd.DataFrame({ct: Z[g].mean(1) for ct, g in used.items()})
     calls, flagged = {}, []
-    for cl, row in means.iterrows():
+    for cl, row in S.iterrows():
         top = row.sort_values(ascending=False)
-        best, margin = top.index[0], top.iloc[0] - (top.iloc[1] if len(top) > 1 else 0)
+        best = top.index[0]
+        margin = top.iloc[0] - (top.iloc[1] if len(top) > 1 else 0)
         label = best if margin >= min_margin else f"Unresolved ({best}?)"
         if margin < min_margin:
             flagged.append(str(cl))
-        calls[str(cl)] = {"cell_type": label, "score": _r(top.iloc[0]), "margin": _r(margin)}
-    ad.obs["cell_type"] = ad.obs["leiden"].map({k: v["cell_type"] for k, v in calls.items()}).astype("category")
-    return {"panel_types_used": [ct for ct, _ in scored], "calls": calls,
-            "low_confidence_clusters": flagged}
+        calls[str(cl)] = {"cell_type": label, "score": _r(top.iloc[0]), "margin": _r(margin),
+                          "runner_up": str(top.index[1]) if len(top) > 1 else None}
+    ad.obs["cell_type"] = labels.map({k: v["cell_type"] for k, v in calls.items()}).astype("category")
+    out = {"panel_types_used": list(used), "calls": calls, "low_confidence_clusters": flagged}
+    if missing:
+        out["genes_not_in_data"] = missing
+    return out
 
 
 @registry.register(
@@ -425,7 +471,8 @@ def inspect_state(ws: Workspace) -> dict:
     if ws.adata is None:
         return {"loaded": False}
     ad = ws.adata
-    s: dict[str, Any] = {"loaded": True, "steps_done": ws.history, "n_cells": int(ad.n_obs),
+    s: dict[str, Any] = {"loaded": True, "source_path": ws.source_path, "steps_done": ws.history,
+                         "n_cells": int(ad.n_obs),
                          "n_genes": int(ad.n_vars), "artifacts": ws.artifacts}
     if "leiden" in ad.obs:
         s["n_clusters"] = int(ad.obs["leiden"].nunique())

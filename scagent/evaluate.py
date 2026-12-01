@@ -101,12 +101,17 @@ def run_benchmark(cases: list[EvalCase], make_orchestrator, out_root: str | Path
         raw.file.close()
         orch = make_orchestrator(out_dir)
         res = orch.run(case.data_path, case.goal)
-        processed = ad.read_h5ad(out_dir / "processed.h5ad")
-        s = score(processed, truth, label_map=case.label_map, n_published=len(truth))
+        out_file = out_dir / "processed.h5ad"
+        if out_file.exists():
+            processed = ad.read_h5ad(out_file)
+            s = score(processed, truth, label_map=case.label_map, n_published=len(truth))
+        else:
+            s = {"error": "run produced no processed.h5ad", "n_published_cells": len(truth)}
         row = {"case": case.name, "modality": case.modality, "approved": res.approved,
                "review_rounds": len(res.reviews),
                "tokens": res.tokens.get("input", 0) + res.tokens.get("output", 0)} | s
         rows.append(row)
+        out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "scores.json").write_text(json.dumps(row | {"case_spec": asdict(case)}, indent=2))
     df = pd.DataFrame(rows)
     out_root.mkdir(parents=True, exist_ok=True)

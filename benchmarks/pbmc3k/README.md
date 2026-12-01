@@ -11,20 +11,30 @@ python benchmarks/pbmc3k/run_baseline.py   # no-LLM baseline at fixed settings
 
 ## Baseline (no LLM)
 
-The scAgent tools at default QC, normalization and embedding settings, with three Leiden resolutions and two marker panels:
+The scAgent tools at default QC, normalization and embedding settings, with three Leiden resolutions and two marker panels. Annotation z-scores each marker gene's mean expression across clusters. A cluster whose best and runner-up types are closer than 0.3 z is labeled "Unresolved", which counts as wrong.
 
 | Panel | Resolution | Clusters | ARI | NMI | Label accuracy | Macro-F1 |
 |---|---|---|---|---|---|---|
-| built-in (coarse) | 0.3 | 6 | 0.829 | 0.827 | 0.812 | 0.654 |
-| built-in (coarse) | 0.6 | 6 | 0.830 | 0.826 | 0.809 | 0.652 |
-| built-in (coarse) | 1.0 | 9 | 0.642 | 0.796 | 0.902 | 0.813 |
-| PBMC panel | 0.3 | 6 | 0.829 | 0.827 | 0.812 | 0.654 |
-| PBMC panel | 0.6 | 6 | 0.830 | 0.826 | 0.809 | 0.652 |
-| PBMC panel | 1.0 | 9 | 0.642 | 0.796 | **0.948** | **0.938** |
+| built-in (coarse) | 0.3 | 6 | 0.829 | 0.827 | 0.572 | 0.480 |
+| built-in (coarse) | 0.6 | 6 | 0.830 | 0.826 | 0.569 | 0.480 |
+| built-in (coarse) | 1.0 | 9 | 0.628 | 0.786 | 0.721 | 0.707 |
+| PBMC panel | 0.3 | 6 | 0.829 | 0.827 | 0.630 | 0.547 |
+| PBMC panel | 0.6 | 6 | 0.830 | 0.826 | 0.627 | 0.545 |
+| PBMC panel | 1.0 | 9 | 0.628 | 0.786 | **0.938** | **0.926** |
 
-Per-class recall at the best setting (PBMC panel, res 1.0): B 0.99, CD14+ mono 0.97, CD4 T 0.97, NK 0.96, DC 0.95, megakaryocytes 0.93, FCGR3A+ mono 0.89, CD8 T 0.83.
+Per-class recall at the best setting (PBMC panel, res 1.0): B 0.99, NK 0.96, CD4 T 0.97, DC 0.95, FCGR3A+ mono 0.94, megakaryocytes 0.93, CD14+ mono 0.90, CD8 T 0.83.
 
-**What it shows.** At 6 clusters, CD4 and CD8 T cells share a cluster and so do the two monocyte types. Labeling whole clusters then tops out at about 81% accuracy, whatever marker panel you use. At 9 clusters the subtypes separate and accuracy reaches 95%. ARI drops at the same time, because the extra cluster splits CD4 T cells that the published annotation keeps together. A good analyst picks the resolution that separates known subtypes and still names every cluster. **That's the decision the agents are scored on: can the planner, executor and reviewer reach this setting on their own, without being told the resolution or the marker panel?**
+**What it shows.** At 6 clusters, CD4 and CD8 T cells share a cluster and so do the two monocyte types. Those clusters come out as unresolved, and accuracy stays near 60%. At 9 clusters the subtypes separate and accuracy reaches 94%. ARI drops at the same time, because the extra cluster splits CD4 T cells that the published annotation keeps together. **The agents are scored on whether the planner, executor and reviewer reach this setting on their own, without being told the resolution or the marker panel.**
+
+## First agent run: what it caught (Dec 1, 2026)
+
+The first run with Claude Sonnet surfaced three bugs in the tools, and the reviewer caught the first one:
+
+1. `embed` scaled the expression matrix in place, so marker genes and annotation scores were computed on scaled data. Every fold change came out NaN and ribosomal genes ranked top. **The reviewer refused to approve because "cluster 0 is labelled CD4 T cell but its top markers are ribosomal genes."** Fixed: PCA now runs on a scaled copy, and X keeps log-normalized values.
+2. In revision rounds the executor wasn't given the raw-data path. It reloaded the processed output, which wiped its progress. Fixed: revision tasks carry the path, `load_data` refuses to reload unless asked and rejects non-raw input, and `inspect_state` reports the source file.
+3. If the executor's state was reset, the benchmark crashed looking for the output file. Fixed: output is always saved, and missing outputs are recorded instead of crashing.
+
+Fixing (1) also showed that cell-level gene-set scores on log data under-call CD8 T cells, whose markers are weakly expressed. Annotation now z-scores each marker across clusters.
 
 ## Agent runs
 
@@ -39,6 +49,6 @@ for spec in ["claude", "qwen"]:
 
 | Model | Approved | Review rounds | Label accuracy | Macro-F1 | ARI | Tokens |
 |---|---|---|---|---|---|---|
-| baseline (best fixed setting) | – | – | 0.948 | 0.938 | 0.642 | 0 |
+| baseline (best fixed setting) | – | – | 0.938 | 0.926 | 0.628 | 0 |
 | Claude Sonnet | | | | | | |
 | Qwen3.8-27B | | | | | | |

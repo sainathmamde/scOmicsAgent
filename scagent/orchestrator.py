@@ -31,7 +31,8 @@ Acceptance criteria must be checkable from tool outputs (e.g. "keeps >=70% of ce
 
 EXECUTOR_SYSTEM = """You are the execution agent in a single-cell analysis team. You act only
 through the provided tools. Follow the plan, but use tool outputs to choose parameters:
-pick QC thresholds from the qc_summary quantiles rather than defaults, and re-cluster at a
+load the raw data once and never reload it or any output file (reloading discards all
+progress); pick QC thresholds from the qc_summary quantiles rather than defaults, and re-cluster at a
 different resolution if clusters look over- or under-split. If a tool returns an error,
 read it and fix the call. When finished, reply with a short summary of what you did and
 the key numbers, and do not call further tools."""
@@ -143,16 +144,22 @@ class Orchestrator:
             if review.get("verdict") == "approve":
                 approved = True
                 break
-            task = (f"The reviewer asked for revisions (round {rnd}):\n{review.get('instructions')}\n"
+            task = (f"Goal: {goal}\nRaw data path: {data_path} (already loaded; do NOT reload it or any "
+                    f"output file - continue from the current state, which keeps all completed steps).\n"
+                    f"The reviewer asked for revisions (round {rnd}):\n{review.get('instructions')}\n"
                     f"Failed criteria: {json.dumps([c for c in review.get('criteria', []) if not c.get('pass')])}\n"
                     f"Current state: {json.dumps(registry.call('inspect_state', {}, ws))}\n"
                     "Make the fixes with the tools, then summarise.")
 
         # 3. Make sure the core outputs exist even if the executor skipped them
-        if ws.adata is not None and "embed" in ws.history:
-            for color in ["leiden", "cell_type"]:
-                if color in ws.adata.obs and f"umap_{color}.png" not in " ".join(ws.artifacts):
-                    registry.call("plot_umap", {"color": color}, ws)
+        if ws.adata is not None:
+            if "X_umap" in ws.adata.obsm and "embed" in ws.history:
+                for color in ["leiden", "cell_type"]:
+                    if color in ws.adata.obs and f"umap_{color}.png" not in " ".join(ws.artifacts):
+                        try:
+                            registry.call("plot_umap", {"color": color}, ws)
+                        except Exception:
+                            pass
             registry.call("save_data", {"filename": "processed.h5ad"}, ws)
 
         # 4. Report

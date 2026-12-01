@@ -102,14 +102,14 @@ def simulated_team(h5ad_path):
                 "acceptance_criteria": ["keeps >=70% of cells", "2-12 clusters",
                                         "no cluster under 2% of cells"]}))
         if system.startswith("You are the execution agent"):
-            if isinstance(last, str) and last.startswith("Goal"):
+            if isinstance(last, str) and last.startswith("Goal") and "asked for revisions" not in last:
                 state["rounds"] += 1
                 seq = [("load_data", {"path": h5ad_path}), ("qc_summary", {"mito_prefix": "MT-"}),
                        ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
                        ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}),
                        ("cluster", {"resolution": 3.0})]
                 return LLMResponse("Running pipeline.", [tc(nm, i, **a) for i, (nm, a) in enumerate(seq)], "tool_use")
-            if isinstance(last, str) and last.startswith("The reviewer"):
+            if isinstance(last, str) and "asked for revisions" in last:
                 state["rounds"] += 1
                 return LLMResponse("Re-clustering coarser.", [tc("cluster", 100, resolution=0.3),
                                                               tc("annotate", 101)], "tool_use")
@@ -191,3 +191,48 @@ def test_benchmark_runs_full_workflow(tmp_path, h5ad_path):
     row = df.iloc[0]
     assert row.approved and row.review_rounds == 2 and row.label_accuracy > 0.95
     assert (tmp_path / "bench" / "scores.csv").exists()
+
+
+# ----------------------------------------------------------------- regressions from the first real run
+
+def test_markers_use_lognorm_not_scaled(tmp_path, h5ad_path):
+    import numpy as np
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}),
+                    ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}),
+                    ("cluster", {"resolution": 0.3})]:
+        registry.call(name, a, ws)
+    X = ws.adata.X
+    assert (X.data if hasattr(X, "data") else X).min() >= 0  # X was not scaled in place
+    m = registry.call("find_markers", {}, ws)["markers"]
+    assert not any("nan" in g for genes in m.values() for g in genes)
+    tops = {genes[0].split()[0] for genes in m.values()}
+    assert tops & {"CD3D", "CD3E", "IL7R", "TRAC", "MS4A1", "CD79A", "CD79B", "CD14", "LYZ",
+                   "S100A8", "FCGR3A", "NKG7", "GNLY", "KLRD1"}
+
+
+def test_reload_and_processed_input_are_refused(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    registry.call("load_data", {"path": h5ad_path}, ws)
+    with pytest.raises(ToolError, match="already loaded"):
+        registry.call("load_data", {"path": h5ad_path}, ws)
+    for name, a in [("qc_summary", {}), ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500})]:
+        registry.call(name, a, ws)
+    out = registry.call("save_data", {"filename": "proc.h5ad"}, ws)["saved"]
+    with pytest.raises(ToolError, match="raw counts"):
+        registry.call("load_data", {"path": out, "reload": True}, ws)
+    assert registry.call("inspect_state", {}, ws)["source_path"] == h5ad_path
+
+
+def test_benchmark_survives_missing_output(tmp_path, h5ad_path):
+    from scagent import EvalCase, run_benchmark
+    from scagent.orchestrator import RunResult
+    class NoOutput:
+        def __init__(self, d): self.d = d
+        def run(self, path, goal):
+            return RunResult({}, [], False, "", self.d, {"input": 0, "output": 0})
+    case = EvalCase("x", h5ad_path, "g", truth_key="truth")
+    df = run_benchmark([case], NoOutput, tmp_path / "b")
+    assert "error" in df.columns and not df.iloc[0].approved
