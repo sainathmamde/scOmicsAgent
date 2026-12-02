@@ -36,6 +36,9 @@ class Workspace:
     allowed_labels: list = field(default_factory=list)  # label vocabulary for this task, if any
     modality: str = "rna"
 
+    def __post_init__(self):
+        self.out_dir = Path(self.out_dir)
+
     def require(self, step: str):
         if self.adata is None:
             raise ToolError("No dataset loaded. Call load_data first.")
@@ -305,6 +308,101 @@ def inv_mixing_improved(ws, r):
         return (f"Batches still largely separated after {r['method']} (mixing {r['mixing_after']}); "
                 "try another method or check that the batch column is right")
 
+
+# --------------------------------------------------------------------------- quality scorecard
+
+QUALITY_THRESHOLDS = {  # calibrated with benchmarks/calibrate_reviewer.py; see that script's output
+    "min_retention": 0.5,               # blocking below this
+    "min_marker_supported_frac": 0.80,  # share of cells whose label is backed by its markers
+    "max_unresolved_frac": 0.10,        # share of cells left 'Unresolved'
+}
+
+
+def marker_support(adata, panel: dict, min_frac: float = 0.2, min_enrichment: float = 1.5) -> dict:
+    """Per-cluster check: are the assigned type's markers detected and enriched, and does no
+    other type fit better? Returns per-cluster verdicts and the share of cells supported."""
+    import scipy.sparse as sp
+    X = adata.layers["lognorm"] if "lognorm" in adata.layers else adata.X
+    lab = adata.obs["leiden"].astype(str).values
+    ct = adata.obs["cell_type"].astype(str).values
+    genes = sorted({g for gs in panel.values() for g in gs if g in adata.var_names})
+    if not genes:
+        return {"supported_frac": 0.0, "clusters": {}}
+    D = X[:, [adata.var_names.get_loc(g) for g in genes]]
+    D = (D > 0).toarray() if sp.issparse(D) else (np.asarray(D) > 0)
+    gi = {g: i for i, g in enumerate(genes)}
+    res, supported_cells = {}, 0
+    for cl in np.unique(lab):
+        m = lab == cl
+        f_in, f_out = D[m].mean(0), (D[~m].mean(0) if (~m).any() else np.zeros(len(genes)))
+        def frac_present(gs):
+            idx = [gi[g] for g in gs if g in gi]
+            if not idx:
+                return 0.0
+            ok = [(f_in[i] >= min_frac) and (f_in[i] >= min_enrichment * max(f_out[i], 1e-3)) for i in idx]
+            return float(np.mean(ok))
+        a = ct[m][0]
+        score = {t: frac_present(gs) for t, gs in panel.items()}
+        own = score.get(a, 0.0)
+        best = max(score, key=score.get) if score else None
+        # supported = the assigned type fits at least as well as any other type, with at least one
+        # of its markers clearly present (relative, so a few weak markers in a panel don't matter)
+        ok = (a in panel) and own > 0 and own >= max(score.values())
+        res[cl] = {"label": a, "own_markers_present": round(own, 2), "best_by_markers": best, "supported": ok}
+        supported_cells += int(m.sum()) if ok else 0
+    return {"supported_frac": supported_cells / len(lab), "clusters": res}
+
+
+def quality_scorecard(adata, panel: dict | None, allowed: list | None, retention: float | None,
+                      open_violations: list | None = None, thresholds: dict | None = None) -> dict:
+    """Evidence-based run quality. Blocking issues mean the result should not be approved;
+    advisory issues are worth fixing but don't make the labels wrong."""
+    th = {**QUALITY_THRESHOLDS, **(thresholds or {})}
+    blocking, advisory, metrics = [], [], {}
+    if "cell_type" not in adata.obs:
+        return {"metrics": {}, "blocking": ["no cell_type labels: run annotate"], "advisory": [],
+                "recommended_verdict": "revise"}
+    ct = adata.obs["cell_type"].astype(str)
+    unres = float(ct.str.startswith("Unresolved").mean())
+    metrics["unresolved_frac"] = round(unres, 3)
+    if unres > th["max_unresolved_frac"]:
+        blocking.append(f"{unres:.0%} of cells are Unresolved (max {th['max_unresolved_frac']:.0%}); "
+                        "refine those clusters or extend the panel")
+    if adata.uns.get("labels_stale"):
+        blocking.append("labels predate the last refine_clusters; run annotate again")
+    if allowed:
+        outside = sorted(set(ct) - set(allowed) - {"Unresolved"} - {x for x in set(ct) if x.startswith("Unresolved")})
+        if outside:
+            blocking.append(f"labels outside the allowed list: {outside}")
+        metrics["allowed_labels_used"] = f"{len(set(ct) & set(allowed))}/{len(allowed)}"
+    if retention is not None:
+        metrics["retention"] = round(retention, 3)
+        if retention < th["min_retention"]:
+            blocking.append(f"QC kept only {retention:.0%} of cells")
+    if panel:
+        ms = marker_support(adata, panel)
+        metrics["marker_supported_frac"] = round(ms["supported_frac"], 3)
+        unsupported = {c: v for c, v in ms["clusters"].items() if not v["supported"]}
+        metrics["unsupported_clusters"] = {c: f"{v['label']} (own markers {v['own_markers_present']:.0%}, "
+                                              f"best fit {v['best_by_markers']})" for c, v in unsupported.items()}
+        if ms["supported_frac"] < th["min_marker_supported_frac"]:
+            blocking.append(f"only {ms['supported_frac']:.0%} of cells have labels backed by their markers "
+                            f"(min {th['min_marker_supported_frac']:.0%}); fix the clusters listed in "
+                            "unsupported_clusters")
+        elif unsupported:
+            advisory.append(f"{len(unsupported)} small cluster(s) lack marker support: {list(unsupported)}")
+    else:
+        blocking.append("no marker panel recorded: run annotate with marker_json")
+    if "leiden" in adata.obs:
+        sizes = adata.obs["leiden"].value_counts()
+        metrics["n_clusters"] = int(len(sizes))
+    for v in open_violations or []:
+        advisory.append(f"{v['tool']}: {'; '.join(v['violations'])}")
+    return {"metrics": metrics, "blocking": blocking, "advisory": advisory,
+            "recommended_verdict": "approve" if not blocking else "revise",
+            "thresholds": th}
+
+
 # --------------------------------------------------------------------------- tools
 
 @registry.register(
@@ -341,6 +439,7 @@ def load_data(ws: Workspace, path: str, fmt: str = "auto", reload: bool = False)
             f"Load the raw-count file instead{' (' + ws.source_path + ')' if ws.source_path else ''}.")
     ad.var_names_make_unique()
     ad.layers["counts"] = ad.X.copy()
+    ad.uns["n_cells_loaded"] = int(ad.n_obs)
     ws.adata = ad
     ws.history = ["load_data"]
     ws.source_path = str(p)
@@ -942,6 +1041,7 @@ def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.3) -> d
                           "runner_up": str(top.index[1]) if len(top) > 1 else None}
     ad.obs["cell_type"] = labels.map({k: v["cell_type"] for k, v in calls.items()}).astype("category")
     ad.uns.pop("labels_stale", None)
+    ad.uns["annotate_panel"] = json.dumps(panel)
     out = {"panel_types_used": list(used), "calls": calls, "low_confidence_clusters": flagged}
     if missing:
         out["genes_not_in_data"] = missing
@@ -981,6 +1081,25 @@ def plot_umap(ws: Workspace, color: str = "leiden") -> dict:
     plt.close(fig)
     ws.artifacts.append(str(path))
     return {"saved": str(path)}
+
+
+@registry.register(
+    "Evidence-based quality scorecard for the current result: share of cells whose label is backed "
+    "by its markers, Unresolved share, labels outside the allowed list, stale/missing labels, QC "
+    "retention and open invariant violations. Splits issues into BLOCKING (labels likely wrong) and "
+    "ADVISORY (worth fixing, but not grounds to reject), and gives a recommended verdict.",
+    {}, modality="any", requires=["load_data"])
+def quality_report(ws: Workspace) -> dict:
+    ad = ws.adata
+    panel = json.loads(ad.uns["annotate_panel"]) if "annotate_panel" in ad.uns else None
+    retention = None
+    if "n_cells_loaded" in ad.uns:
+        retention = ad.n_obs / max(int(ad.uns["n_cells_loaded"]), 1)
+    # only the latest violation per tool is still open
+    latest = {}
+    for v in ws.violations:
+        latest[v["tool"]] = v
+    return quality_scorecard(ad, panel, ws.allowed_labels or None, retention, list(latest.values()))
 
 
 @registry.register("Summarise the current dataset state: steps done, shape, clusters, annotations.")

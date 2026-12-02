@@ -28,7 +28,7 @@ flowchart LR
 |---|---|---|
 | Planner | none | Reads a preview of the data, works out the species and mito prefix, writes a step plan and **checkable acceptance criteria** (e.g. "keeps ≥70% of cells", "no cluster under 0.5% of cells"). |
 | Executor | `load_data`, `qc_summary`, `qc_filter_mad`, `filter_cells`, `detect_doublets`, `normalize_hvg`, `embed`, `integrate`, `cluster_scan`, `cluster`, `refine_clusters`, `find_markers`, `annotate`, `marker_table`, `plot_umap`, `save_data`, `inspect_state` | Runs the plan. Picks QC thresholds from the observed quantiles instead of using defaults, and re-clusters when the clusters look wrong. |
-| Reviewer | `inspect_state`, `marker_table` (read-only) | Checks each criterion against the exact tool outputs. Returns `approve`, or `revise` with concrete instructions. Can run on a different model for a second opinion. |
+| Reviewer | `quality_report`, `marker_table`, `inspect_state` (read-only) | Checks each criterion against the exact tool outputs. Returns `approve`, or `revise` with concrete instructions. Can run on a different model for a second opinion. |
 | Writer | none | Writes the methods and results using only numbers that appear in the evidence log. |
 
 The Executor and Reviewer loop until the Reviewer approves or `max_rounds` is reached.
@@ -84,6 +84,17 @@ Sample trace from the offline demo:
 [executor] -> annotate({})
 [reviewer] {"verdict": "approve", ...}
 ```
+
+## How the reviewer decides
+
+The reviewer's verdict is evidence-based. `quality_report` scores the result:
+
+- **Blocking** (labels are likely wrong): too few cells with labels backed by their markers, too many Unresolved cells, labels outside the allowed list, stale or missing labels, or QC that kept under half the cells.
+- **Advisory** (worth improving, but no reason to reject): other invariant warnings and choices the reviewer would have made differently.
+
+The reviewer approves when nothing is blocking, unless it finds a specific error the scorecard missed. A label counts as marker-backed when its markers are detected and enriched in the cluster, and fit at least as well as any other type's.
+
+The thresholds are calibrated against runs with known accuracy: `benchmarks/calibrate_reviewer.py` recomputes the scorecard offline for every saved run, compares the verdicts with real accuracy, and sweeps the thresholds (no LLM calls needed).
 
 ## Follows sc-best-practices
 

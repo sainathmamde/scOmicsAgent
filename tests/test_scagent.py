@@ -480,3 +480,39 @@ def test_unlabeled_output_scores_zero(tmp_path, h5ad_path):
     case = EvalCase("x", h5ad_path, "g", truth_key="truth")
     s = score(a, load_truth(case, a.obs_names, a.obs))
     assert s["label_accuracy"] == 0.0 and s["macro_f1"] == 0.0 and "no cell_type" in s["error"]
+
+
+def test_quality_report_separates_good_and_bad_results(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path, allowed_labels=["T cell", "NK cell", "B cell", "Monocyte"])
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}), ("qc_filter_mad", {"min_cells": 3}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}),
+                    ("cluster", {"resolution": 0.3}), ("annotate", {"marker_json": PANEL})]:
+        registry.call(name, a, ws)
+    good = registry.call("quality_report", {}, ws)
+    assert good["recommended_verdict"] == "approve" and good["metrics"]["marker_supported_frac"] > 0.95
+    assert 0.9 < good["metrics"]["retention"] <= 1.0
+    # wrong labels on two clusters -> blocking
+    obs = ws.adata.obs
+    obs["cell_type"] = obs["cell_type"].astype(str)
+    b = obs.loc[obs.cell_type == "B cell", "leiden"].iloc[0]
+    m = obs.loc[obs.cell_type == "Monocyte", "leiden"].iloc[0]
+    obs.loc[obs.leiden == b, "cell_type"] = "T cell"
+    obs.loc[obs.leiden == m, "cell_type"] = "NK cell"
+    bad = registry.call("quality_report", {}, ws)
+    assert bad["recommended_verdict"] == "revise"
+    assert any("backed by their markers" in x for x in bad["blocking"])
+    assert set(bad["metrics"]["unsupported_clusters"]) == {str(b), str(m)}
+    # off-vocabulary label -> blocking
+    obs.loc[obs.leiden == b, "cell_type"] = "Mast cell"
+    assert any("outside the allowed" in x for x in registry.call("quality_report", {}, ws)["blocking"])
+
+
+def test_quality_report_flags_missing_and_stale_labels(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}), ("qc_filter_mad", {"min_cells": 3}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}), ("cluster", {"resolution": 0.3})]:
+        registry.call(name, a, ws)
+    assert "no cell_type labels" in registry.call("quality_report", {}, ws)["blocking"][0]
+    registry.call("annotate", {"marker_json": PANEL}, ws)
+    registry.call("refine_clusters", {"cluster_ids": ["0"]}, ws)
+    assert any("predate" in x for x in registry.call("quality_report", {}, ws)["blocking"])

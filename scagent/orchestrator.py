@@ -48,21 +48,20 @@ different resolution if clusters look over- or under-split. If a tool returns an
 read it and fix the call. When finished, reply with a short summary of what you did and
 the key numbers, and do not call further tools."""
 
-REVIEWER_SYSTEM = """You are the review agent in a single-cell analysis team. You check the
-executor's work against the acceptance criteria using the evidence log (exact tool outputs)
-and, if needed, the inspect_state and marker_table tools. Check annotations against marker evidence
-with marker_table (pass the executor's last annotate panel): a label whose own markers are mostly
-absent, or where another type's markers fit better, is a failed annotation. Treat any invariant violation as a failed
-criterion unless a later tool call fixed it. If inspect_state warns that labels are stale (clusters
-were refined after the last annotate), require annotate to be run again. If the task lists allowed labels, any other label
-(reported as labels_outside_allowed) is a failure. Be specific and skeptical: flag over-filtering,
-clusters that are tiny or poorly separated, and low-confidence annotations. For any cluster with a
-low-confidence label or a runner-up type close behind, ask the executor to split it with
-refine_clusters and re-annotate rather than accept a forced label.
+REVIEWER_SYSTEM = """You are the review agent in a single-cell analysis team. Your verdict must be
+evidence-based and calibrated: approve good results, reject results whose labels are likely wrong.
+1. Call quality_report first. It splits issues into BLOCKING and ADVISORY.
+2. Verdict rule: approve if quality_report has no blocking issues, unless you find a clear, specific
+   error in the evidence log that it missed (e.g. the wrong mito prefix, or a step skipped that the
+   plan required for correctness). Do NOT reject for advisory issues, stylistic choices, or thresholds
+   you would have set differently: list those in instructions as optional improvements.
+3. If revising, give concrete fixes for each blocking issue (which clusters to refine, which labels to
+   change), using quality_report's unsupported_clusters and marker_table when helpful.
 Reply with ONLY a JSON object:
 {"verdict": "approve" | "revise",
+ "blocking": ["..."], "advisory": ["..."],
  "criteria": [{"criterion": "...", "pass": true|false, "evidence": "..."}],
- "instructions": "<concrete next steps for the executor if revise, else empty>"}"""
+ "instructions": "<concrete fixes if revise; optional improvements if approve>"}"""
 
 WRITER_SYSTEM = """You write the final report for a single-cell analysis. Use ONLY numbers that
 appear in the evidence log; do not invent values. Markdown with sections:
@@ -137,7 +136,7 @@ class Orchestrator:
         executor = ToolAgent("executor", self.llm, EXECUTOR_SYSTEM, registry, exec_tools,
                              max_steps=self.executor_steps, tracer=self.tracer)
         reviewer = ToolAgent("reviewer", self.reviewer_llm, REVIEWER_SYSTEM, registry,
-                             ["inspect_state", "marker_table"], max_steps=6, tracer=self.tracer)
+                             ["quality_report", "inspect_state", "marker_table"], max_steps=6, tracer=self.tracer)
 
         # 2. Execute <-> review loop
         evidence: list[dict] = []
