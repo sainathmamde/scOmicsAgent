@@ -361,12 +361,13 @@ def qc_summary(ws: Workspace, mito_prefix: str = "MT-") -> dict:
     ws.require("load_data")
     ad = ws.adata
     ad.var["mt"] = ad.var_names.str.startswith(mito_prefix)
-    sc.pp.calculate_qc_metrics(ad, qc_vars=["mt"], inplace=True, percent_top=None, log1p=False)
+    sc.pp.calculate_qc_metrics(ad, qc_vars=["mt"], inplace=True, percent_top=(20,), log1p=True)
     q = [0.01, 0.05, 0.5, 0.95, 0.99]
     desc = lambda col: {f"q{int(k*100)}": _r(v, 1) for k, v in ad.obs[col].quantile(q).items()}
     return {"n_cells": int(ad.n_obs), "n_mito_genes": int(ad.var["mt"].sum()),
             "total_counts": desc("total_counts"), "n_genes_by_counts": desc("n_genes_by_counts"),
-            "pct_counts_mt": desc("pct_counts_mt")}
+            "pct_counts_mt": desc("pct_counts_mt"),
+            "pct_counts_in_top_20_genes": desc("pct_counts_in_top_20_genes")}
 
 
 @registry.register(
@@ -397,21 +398,164 @@ def filter_cells(ws: Workspace, min_genes: int = 200, max_genes: int = 6000,
 
 
 @registry.register(
-    "Normalize to target_sum counts per cell, log1p transform, and select highly variable genes.",
-    {"target_sum": "Counts per cell after normalization", "n_top_genes": "Number of HVGs"},
-    modality="rna", requires=['load_data'], invariants=[inv_finite_nonneg])
-def normalize_hvg(ws: Workspace, target_sum: float = 1e4, n_top_genes: int = 2000) -> dict:
+    "Best-practice QC (sc-best-practices): flag cells more than n_mads median absolute deviations "
+    "from the median on log total counts, log genes detected and top-20-gene fraction (both sides), "
+    "and remove high-mito cells only if above BOTH median + mt_mads MADs AND mt_max_pct. Computed per "
+    "batch when batch_key is given. Then keeps genes detected in at least min_cells cells. "
+    "Use instead of filter_cells unless you have a reason for fixed thresholds.",
+    {"n_mads": "MADs for counts/genes/top-20 fraction (default 5, lenient)",
+     "mt_mads": "MADs above the median for mito fraction (default 3)",
+     "mt_max_pct": "Fixed mito cutoff that must also be exceeded (default 8)",
+     "batch_key": "obs column to compute thresholds within each sample (optional)",
+     "min_cells": "Keep genes detected in at least this many cells (default 20)"},
+    modality="rna", requires=["qc_summary"], invariants=[inv_retention(0.5)])
+def qc_filter_mad(ws: Workspace, n_mads: float = 5.0, mt_mads: float = 3.0, mt_max_pct: float = 8.0,
+                  batch_key: str = "", min_cells: int = 20) -> dict:
     import scanpy as sc
-    ws.require("load_data")
     ad = ws.adata
+    if batch_key and batch_key not in ad.obs:
+        raise ToolError(f"'{batch_key}' not in obs")
+    groups = ad.obs[batch_key].astype(str) if batch_key else pd.Series("all", index=ad.obs_names)
+
+    def mad_out(x, n, side="both"):
+        med = np.median(x)
+        mad = np.median(np.abs(x - med)) * 1.4826
+        if mad == 0:
+            return np.zeros(len(x), bool)
+        hi = x > med + n * mad
+        return hi if side == "high" else (hi | (x < med - n * mad))
+
+    obs = ad.obs
+    flags = {k: np.zeros(ad.n_obs, bool) for k in ("counts", "genes", "top20", "mito")}
+    per_batch = {}
+    for g, idx in groups.groupby(groups).groups.items():
+        m = obs.index.isin(idx)
+        o = obs[m]
+        f_c = mad_out(o["log1p_total_counts"].values, n_mads)
+        f_g = mad_out(o["log1p_n_genes_by_counts"].values, n_mads)
+        f_t = mad_out(o["pct_counts_in_top_20_genes"].values, n_mads)
+        f_m = mad_out(o["pct_counts_mt"].values, mt_mads, "high") & (o["pct_counts_mt"].values > mt_max_pct)
+        for k, f in zip(("counts", "genes", "top20", "mito"), (f_c, f_g, f_t, f_m)):
+            flags[k][m] = f
+        per_batch[g] = {"cells": int(m.sum()), "removed": int((f_c | f_g | f_t | f_m).sum())}
+    bad = flags["counts"] | flags["genes"] | flags["top20"] | flags["mito"]
+    n0 = ad.n_obs
+    if (~bad).sum() < 50:
+        raise ToolError("MAD filtering would leave fewer than 50 cells; check the data.")
+    ws.adata = ad[~bad].copy()
+    g0 = ws.adata.n_vars
+    sc.pp.filter_genes(ws.adata, min_cells=min_cells)
+    if "filter_cells" not in ws.history:
+        ws.history.append("filter_cells")  # downstream steps treat this as the filtering step
+    out = {"cells_before": int(n0), "cells_after": int(ws.adata.n_obs), "frac_kept": _r(ws.adata.n_obs / n0),
+           "removed_by_rule": {k: int(v.sum()) for k, v in flags.items()},
+           "genes_before": int(g0), "genes_after": int(ws.adata.n_vars)}
+    if batch_key:
+        out["per_batch"] = per_batch
+    return out
+
+
+@registry.register(
+    "Detect doublets with Scrublet on raw counts, per sample when batch_key is given (doublets only "
+    "form within a capture). Adds obs 'doublet_score' and 'predicted_doublet'. By default doublets are "
+    "flagged, not removed, so you can check where they fall; set remove=true to drop them. Run after "
+    "QC filtering and before normalize_hvg.",
+    {"batch_key": "obs column identifying samples/captures (strongly recommended if present)",
+     "remove": "Drop predicted doublets now (default false)"},
+    modality="rna", requires=["filter_cells"])
+def detect_doublets(ws: Workspace, batch_key: str = "", remove: bool = False) -> dict:
+    import anndata as ad_module
+    import scanpy as sc
+    ad = ws.adata
+    if "normalize_hvg" in ws.history:
+        raise ToolError("Run detect_doublets before normalize_hvg (it needs raw counts).")
+    if batch_key and batch_key not in ad.obs:
+        raise ToolError(f"'{batch_key}' not in obs")
+    tmp = ad_module.AnnData(ad.layers["counts"].copy(), obs=ad.obs[[batch_key]] if batch_key else None)
+    tmp.obs_names = ad.obs_names
+    sc.pp.scrublet(tmp, batch_key=batch_key or None, random_state=0, verbose=False)
+    ad.obs["doublet_score"] = tmp.obs["doublet_score"].values
+    ad.obs["predicted_doublet"] = tmp.obs["predicted_doublet"].astype(bool).values
+    n_dbl = int(ad.obs["predicted_doublet"].sum())
+    out = {"n_doublets": n_dbl, "doublet_rate": _r(n_dbl / ad.n_obs)}
+    if batch_key:
+        out["rate_per_batch"] = {str(k): _r(v) for k, v in
+                                 ad.obs.groupby(batch_key, observed=True)["predicted_doublet"].mean().items()}
+    if remove:
+        ws.adata = ad[~ad.obs["predicted_doublet"].values].copy()
+        out["removed"] = n_dbl
+    return out
+
+
+def deviance_scores(counts, batches: np.ndarray | None = None) -> np.ndarray:
+    """Binomial deviance per gene on raw counts (Germain et al. 2020, scry). Summed over batches
+    when given, so batch differences alone don't make a gene look deviant."""
+    import scipy.sparse as sp
+    X = sp.csr_matrix(counts, dtype=np.float64)
+    groups = [np.arange(X.shape[0])] if batches is None else [np.where(batches == b)[0] for b in np.unique(batches)]
+    dev = np.zeros(X.shape[1])
+    for idx in groups:
+        Xb = X[idx]
+        n = np.asarray(Xb.sum(1)).ravel()                 # counts per cell
+        p = np.asarray(Xb.sum(0)).ravel() / max(n.sum(), 1)  # gene proportion
+        # term for y = 0 entries: 2 * n_i * log(1 / (1 - p_j)) summed over all cells, corrected below
+        logq = np.log1p(-np.clip(p, 0, 1 - 1e-12))
+        dev += -2 * n.sum() * logq
+        Xc = Xb.tocoo()
+        y = Xc.data
+        ni = n[Xc.row]
+        pj = p[Xc.col]
+        mu = ni * pj
+        t1 = y * np.log(y / mu)
+        nmy = ni - y
+        t2 = np.where(nmy > 0, nmy * np.log(np.where(nmy > 0, nmy, 1) / (ni - mu)), 0.0)
+        contrib = 2 * (t1 + t2) - (-2 * ni * logq[Xc.col])  # replace the y=0 term with the actual term
+        np.add.at(dev, Xc.col, contrib)
+    return dev
+
+
+@registry.register(
+    "Normalize (shifted log; by default to the median count depth) and select informative genes. "
+    "gene_selection: 'deviance' (binomial deviance on raw counts; sc-best-practices default), "
+    "'pearson_residuals' (good for rare cell types), or 'seurat' (classic dispersion-based HVGs). "
+    "Pass batch_key to select genes within batches.",
+    {"target_sum": "Counts per cell after normalization; 0 = median count depth (recommended)",
+     "n_top_genes": "Number of genes to keep (default 4000 for deviance, 2000 otherwise if 0)",
+     "gene_selection": "deviance | pearson_residuals | seurat",
+     "batch_key": "obs column for batch-aware gene selection (optional)"},
+    modality="rna", requires=["load_data"], invariants=[inv_finite_nonneg])
+def normalize_hvg(ws: Workspace, target_sum: float = 0, n_top_genes: int = 0,
+                  gene_selection: str = "deviance", batch_key: str = "") -> dict:
+    import scanpy as sc
+    ad = ws.adata
+    gene_selection = gene_selection.lower()
+    if gene_selection not in ("deviance", "pearson_residuals", "seurat"):
+        raise ToolError("gene_selection must be deviance, pearson_residuals or seurat")
+    if batch_key and batch_key not in ad.obs:
+        raise ToolError(f"'{batch_key}' not in obs")
+    n_top = n_top_genes or (4000 if gene_selection == "deviance" else 2000)
+    n_top = int(min(n_top, ad.n_vars))
     ad.X = ad.layers["counts"].copy()
-    sc.pp.normalize_total(ad, target_sum=target_sum)
+    if gene_selection == "deviance":
+        dev = deviance_scores(ad.layers["counts"], ad.obs[batch_key].astype(str).values if batch_key else None)
+        ad.var["deviance"] = dev
+        top = np.argsort(-dev)[:n_top]
+        ad.var["highly_variable"] = False
+        ad.var.iloc[top, ad.var.columns.get_loc("highly_variable")] = True
+        ranked = list(ad.var_names[top[:15]])
+    elif gene_selection == "pearson_residuals":
+        sc.experimental.pp.highly_variable_genes(ad, flavor="pearson_residuals", n_top_genes=n_top,
+                                                 batch_key=batch_key or None)
+        ranked = list(ad.var.sort_values("highly_variable_rank").index[:15])
+    sc.pp.normalize_total(ad, target_sum=target_sum or None)
     sc.pp.log1p(ad)
     ad.layers["lognorm"] = ad.X.copy()
-    n_top = min(n_top_genes, ad.n_vars)
-    sc.pp.highly_variable_genes(ad, n_top_genes=n_top, flavor="seurat")
-    return {"n_hvg": int(ad.var.highly_variable.sum()),
-            "top_hvgs": list(ad.var.sort_values("dispersions_norm", ascending=False).index[:15])}
+    if gene_selection == "seurat":
+        sc.pp.highly_variable_genes(ad, n_top_genes=n_top, flavor="seurat", batch_key=batch_key or None)
+        ranked = list(ad.var.sort_values("dispersions_norm", ascending=False).index[:15])
+    med = float(np.median(np.asarray(ad.layers["counts"].sum(1)).ravel()))
+    return {"n_selected_genes": int(ad.var.highly_variable.sum()), "gene_selection": gene_selection,
+            "target_sum": target_sum or round(med), "top_genes": ranked}
 
 
 @registry.register(
@@ -622,6 +766,90 @@ def refine_clusters(ws: Workspace, cluster_ids: list, resolution: float = 0.5) -
     ad.obs.drop(columns=["cell_type"], errors="ignore", inplace=True)
     return {"split": split, "n_clusters": int(ad.obs["leiden"].nunique()),
             "note": "cell_type labels were cleared; run annotate again"}
+
+
+@registry.register(
+    "Cluster at several resolutions in one call and compare them (sc-best-practices: try several "
+    "resolutions). Reports clusters, smallest cluster and silhouette for each, and keeps the labels "
+    "as obs 'leiden_res<r>'. Then call cluster with the chosen resolution.",
+    {"resolutions": "List of resolutions, e.g. [\"0.3\", \"0.6\", \"1.0\", \"1.5\", \"2.0\"]"},
+    modality="any", requires=["embed"])
+def cluster_scan(ws: Workspace, resolutions: list) -> dict:
+    import scanpy as sc
+    from sklearn.metrics import silhouette_score
+    ad = ws.adata
+    res = sorted({float(r) for r in resolutions})[:8]
+    if not res:
+        raise ToolError("Give at least one resolution")
+    idx = np.random.default_rng(0).choice(ad.n_obs, min(3000, ad.n_obs), replace=False)
+    rows = {}
+    for r in res:
+        key = f"leiden_res{r:g}"
+        sc.tl.leiden(ad, resolution=r, random_state=0, key_added=key, flavor="igraph",
+                     n_iterations=2, directed=False)
+        lab = ad.obs[key]
+        sizes = lab.value_counts()
+        sil = _r(silhouette_score(ad.obsm["X_pca"][idx], lab.values[idx])) if 1 < len(sizes) < ad.n_obs else None
+        rows[f"{r:g}"] = {"n_clusters": int(len(sizes)), "smallest_frac": _r(sizes.min() / ad.n_obs),
+                          "silhouette": sil}
+    return {"scan": rows, "note": "annotation is per cluster, so purer (more) clusters often label "
+                                  "better than matching the expected number of cell types"}
+
+
+@registry.register(
+    "Marker evidence per cluster: for each cluster's assigned cell type, the fraction of cells "
+    "expressing each of its markers vs the rest of the data; a marker counts as present only if it "
+    "is detected often enough AND enriched in the cluster. Also gives the best competing type. "
+    "Use it to check annotations against expression ('known marker expression is the most accepted "
+    "support for a cell type annotation').",
+    {"marker_json": "Panel {cell_type: [genes]} to check (normally the one passed to annotate)",
+     "min_frac": "A marker counts as present if expressed in at least this fraction of the cluster",
+     "min_enrichment": "...and detected at least this many times more often than in other cells"},
+    modality="rna", requires=["cluster"])
+def marker_table(ws: Workspace, marker_json: str, min_frac: float = 0.2, min_enrichment: float = 1.5) -> dict:
+    import scipy.sparse as sp
+    ad = ws.adata
+    try:
+        panel = json.loads(marker_json)
+    except json.JSONDecodeError as e:
+        raise ToolError(f"marker_json is not valid JSON: {e}")
+    X = ad.layers["lognorm"] if "lognorm" in ad.layers else ad.X
+    lab = ad.obs["leiden"].astype(str)
+    assigned = ad.obs["cell_type"].astype(str) if "cell_type" in ad.obs else None
+    genes_all = sorted({g for gs in panel.values() for g in gs if g in ad.var_names})
+    if not genes_all:
+        raise ToolError("None of the panel genes are in this dataset.")
+    cols = [ad.var_names.get_loc(g) for g in genes_all]
+    D = X[:, cols]
+    D = (D > 0).toarray() if sp.issparse(D) else (np.asarray(D) > 0)
+    rows = {}
+    for cl in sorted(lab.unique(), key=lambda c: (len(c), c)):
+        m = (lab == cl).values
+        f_in = D[m].mean(0)
+        f_out = D[~m].mean(0) if (~m).any() else np.zeros(len(genes_all))
+        stat = {g: (fi, fo) for g, fi, fo in zip(genes_all, f_in, f_out)}
+
+        def frac(genes):
+            return {x: f"{stat[x][0]:.2f} (rest {stat[x][1]:.2f})" for x in genes if x in stat}
+
+        def present(x):
+            fi, fo = stat[x]
+            return fi >= min_frac and fi >= min_enrichment * max(fo, 1e-3)
+        support = {ct: frac(gs) for ct, gs in panel.items()}
+        score = {ct: (np.mean([present(x) for x in gs if x in stat]) if any(x in stat for x in gs) else 0.0)
+                 for ct, gs in panel.items()}
+        best = sorted(score, key=score.get, reverse=True)
+        a = assigned[m].iloc[0] if assigned is not None else None
+        row = {"n_cells": int(m.sum()), "assigned": a, "best_by_markers": best[0],
+               "markers_present": f"{score.get(a, 0):.0%}" if a in score else None,
+               "assigned_markers": support.get(a) if a in support else None}
+        if len(best) > 1:
+            row["runner_up"] = f"{best[1]} ({score[best[1]]:.0%} of markers present)"
+        if a is not None and a in score and best[0] != a and score[best[0]] > score[a]:
+            row["flag"] = f"markers favour {best[0]} over the assigned {a}"
+        rows[cl] = row
+    flagged = [c for c, r in rows.items() if "flag" in r]
+    return {"clusters": rows, "flagged_clusters": flagged}
 
 
 @registry.register(

@@ -402,3 +402,69 @@ def test_annotate_requires_panel_and_flags_off_vocab_labels(tmp_path, h5ad_path)
     assert set(r["labels_outside_allowed"]) == {"Natural killer", "Mast cell"}
     assert set(r["allowed_labels_without_markers"]) == {"NK cell", "Monocyte"}
     assert any("not in the allowed list" in v for v in r["invariant_violations"])
+
+
+# ----------------------------------------------------------------- sc-best-practices tools
+
+def _prep(tmp_path, h5ad_path, upto="qc_summary"):
+    ws = Workspace(out_dir=tmp_path)
+    steps = [("load_data", {"path": h5ad_path}), ("qc_summary", {})]
+    for name, a in steps:
+        registry.call(name, a, ws)
+    return ws
+
+
+def test_qc_filter_mad_removes_low_quality(tmp_path, h5ad_path):
+    ws = _prep(tmp_path, h5ad_path)
+    r = registry.call("qc_filter_mad", {"min_cells": 3}, ws)
+    obs = ws.adata.obs
+    assert (obs.truth == "junk").sum() == 0                    # all 60 junk cells gone
+    assert r["cells_after"] >= 950 and sum(r["removed_by_rule"].values()) >= 60
+    assert "filter_cells" in ws.history                         # downstream requirements satisfied
+
+
+def test_detect_doublets_and_order(tmp_path):
+    from conftest import make_two_donor
+    p = tmp_path / "two.h5ad"
+    make_two_donor().write_h5ad(p)
+    ws = Workspace(out_dir=tmp_path)
+    for name, a in [("load_data", {"path": str(p)}), ("qc_summary", {}), ("qc_filter_mad", {"batch_key": "donor_id", "min_cells": 3})]:
+        registry.call(name, a, ws)
+    d = registry.call("detect_doublets", {"batch_key": "donor_id"}, ws)
+    assert set(d["rate_per_batch"]) == {"A", "B"} and 0 <= d["doublet_rate"] < 0.3
+    assert "predicted_doublet" in ws.adata.obs
+    registry.call("normalize_hvg", {"n_top_genes": 500}, ws)
+    with pytest.raises(ToolError, match="before normalize_hvg"):
+        registry.call("detect_doublets", {}, ws)
+
+
+def test_gene_selection_options_and_median_target(tmp_path, h5ad_path):
+    import numpy as np
+    for method in ["deviance", "pearson_residuals", "seurat"]:
+        ws = _prep(tmp_path, h5ad_path)
+        registry.call("qc_filter_mad", {"min_cells": 3}, ws)
+        r = registry.call("normalize_hvg", {"gene_selection": method, "n_top_genes": 300}, ws)
+        assert r["n_selected_genes"] == 300
+        markers = {"CD3D", "MS4A1", "CD14", "NKG7", "LYZ", "GNLY", "CD79A"}
+        assert markers & set(ws.adata.var_names[ws.adata.var.highly_variable]), method
+    counts = np.asarray(ws.adata.layers["counts"].sum(1)).ravel()
+    assert r["target_sum"] == round(float(np.median(counts)))
+
+
+def test_cluster_scan_and_marker_table_flags_bad_label(tmp_path, h5ad_path):
+    ws = _prep(tmp_path, h5ad_path)
+    for name, a in [("qc_filter_mad", {"min_cells": 3}), ("normalize_hvg", {"n_top_genes": 500}),
+                    ("embed", {"n_pcs": 20})]:
+        registry.call(name, a, ws)
+    scan = registry.call("cluster_scan", {"resolutions": ["0.1", "0.5", "2.0"]}, ws)["scan"]
+    assert set(scan) == {"0.1", "0.5", "2"} and scan["2"]["n_clusters"] >= scan["0.1"]["n_clusters"]
+    registry.call("cluster", {"resolution": 0.3}, ws)
+    registry.call("annotate", {"marker_json": PANEL}, ws)
+    good = registry.call("marker_table", {"marker_json": PANEL}, ws)
+    assert good["flagged_clusters"] == []
+    # sabotage one label: call the B-cell cluster "T cell"
+    b_cl = ws.adata.obs.loc[ws.adata.obs.cell_type == "B cell", "leiden"].iloc[0]
+    ws.adata.obs["cell_type"] = ws.adata.obs["cell_type"].astype(str)
+    ws.adata.obs.loc[ws.adata.obs.leiden == b_cl, "cell_type"] = "T cell"
+    bad = registry.call("marker_table", {"marker_json": PANEL}, ws)
+    assert bad["flagged_clusters"] == [str(b_cl)] and "B cell" in bad["clusters"][str(b_cl)]["flag"]

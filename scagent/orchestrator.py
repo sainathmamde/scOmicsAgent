@@ -36,7 +36,9 @@ clusters may share a label, and purer clusters annotate more accurately."""
 EXECUTOR_SYSTEM = """You are the execution agent in a single-cell analysis team. You act only
 through the provided tools. Follow the plan, but use tool outputs to choose parameters:
 load the raw data once and never reload it or any output file (reloading discards all
-progress); pick QC thresholds from the qc_summary quantiles rather than defaults. Annotation labels whole
+progress). Follow single-cell best practice: qc_filter_mad (per sample if a sample column exists)
+rather than fixed thresholds; detect_doublets per sample before normalize_hvg; normalize_hvg with
+deviance gene selection; cluster_scan to compare resolutions before choosing one; pick QC thresholds from the qc_summary quantiles rather than defaults. Annotation labels whole
 clusters, so a cluster that mixes two cell types mislabels the minority completely: prefer more,
 purer clusters over matching the number of expected cell types, and use refine_clusters on any
 cluster whose annotation is low-confidence or whose markers suggest two types. Several clusters
@@ -48,7 +50,9 @@ the key numbers, and do not call further tools."""
 
 REVIEWER_SYSTEM = """You are the review agent in a single-cell analysis team. You check the
 executor's work against the acceptance criteria using the evidence log (exact tool outputs)
-and, if needed, the inspect_state tool. Treat any invariant violation as a failed
+and, if needed, the inspect_state and marker_table tools. Check annotations against marker evidence
+with marker_table (pass the executor's last annotate panel): a label whose own markers are mostly
+absent, or where another type's markers fit better, is a failed annotation. Treat any invariant violation as a failed
 criterion unless a later tool call fixed it. If the task lists allowed labels, any other label
 (reported as labels_outside_allowed) is a failure. Be specific and skeptical: flag over-filtering,
 clusters that are tiny or poorly separated, and low-confidence annotations. For any cluster with a
@@ -132,7 +136,7 @@ class Orchestrator:
         executor = ToolAgent("executor", self.llm, EXECUTOR_SYSTEM, registry, exec_tools,
                              max_steps=self.executor_steps, tracer=self.tracer)
         reviewer = ToolAgent("reviewer", self.reviewer_llm, REVIEWER_SYSTEM, registry,
-                             ["inspect_state"], max_steps=4, tracer=self.tracer)
+                             ["inspect_state", "marker_table"], max_steps=6, tracer=self.tracer)
 
         # 2. Execute <-> review loop
         evidence: list[dict] = []
