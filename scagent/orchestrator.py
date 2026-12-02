@@ -53,7 +53,8 @@ executor's work against the acceptance criteria using the evidence log (exact to
 and, if needed, the inspect_state and marker_table tools. Check annotations against marker evidence
 with marker_table (pass the executor's last annotate panel): a label whose own markers are mostly
 absent, or where another type's markers fit better, is a failed annotation. Treat any invariant violation as a failed
-criterion unless a later tool call fixed it. If the task lists allowed labels, any other label
+criterion unless a later tool call fixed it. If inspect_state warns that labels are stale (clusters
+were refined after the last annotate), require annotate to be run again. If the task lists allowed labels, any other label
 (reported as labels_outside_allowed) is a failure. Be specific and skeptical: flag over-filtering,
 clusters that are tiny or poorly separated, and low-confidence annotations. For any cluster with a
 low-confidence label or a runner-up type close behind, ask the executor to split it with

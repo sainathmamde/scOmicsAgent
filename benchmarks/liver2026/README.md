@@ -56,3 +56,25 @@ Same fixed pipeline and marker panel, with `integrate` on `donor_id` (6 donors) 
 | bbknn | ~1 (by construction) | 1.5 | 0.797 | 0.851 | 0.378 |
 
 **Donor effects are moderate and aren't the bottleneck.** No method moves accuracy by more than a couple of points. What does matter is resolution: almost every best result came at 2.0 (about 40 clusters), because one-label-per-cluster annotation needs pure clusters. The agents in round 1 aimed for about 13 clusters (one per published type) and merged types. Next fix: let agents split mixed clusters (`refine_clusters`) and tell them several clusters may share a label.
+
+## Rounds 2–4: what changed and what it did (Dec 1, 2026)
+
+Accuracy / macro-F1 per run (baseline 0.804 / 0.852). The agents are told the 13 label names only.
+
+| Round | What was added | Sonnet 5.5 | Opus 5.5 |
+|---|---|---|---|
+| 1 | — | 0.802 / 0.814 · 0.707 / 0.644 · 0.692 / 0.631 | (Opus as reviewer only: 0.632 / 0.567 · 0.638 / 0.471 · 0.723 / 0.699) |
+| 2 | batch correction, `refine_clusters`, "purer clusters" guidance, prompt caching | 0.705 / 0.781 | – |
+| 3 | tissue panel required; allowed labels enforced | 0.761 / 0.808 · 0.706 / 0.689 | **0.816 / 0.857** · 0.798 / 0.776 |
+| 4 | sc-best-practices tools (MAD QC, doublets, deviance genes, resolution scan, marker evidence for reviewer) | 0.714 / 0.630 · *no labels* | 0.778 / 0.758 · 0.804 / 0.826 |
+
+Cost per run: round 1 $1.08–3.96; from round 2 (caching) Sonnet $0.83–1.02, Opus $1.46–2.07.
+
+**What we learned**
+1. **On unseen data the executor's model matters most.** Opus is at or above the baseline's accuracy in 3 of 4 runs, and one run beat the baseline on both metrics (0.816 / 0.857). Sonnet stays 4–10 points below. On PBMC 3k, which the models have likely seen, Sonnet was enough.
+2. **Trace audits drove the fixes.** Reading the logs showed the round-1 agents lowering resolution toward one cluster per expected type (one run called `cluster` 38 times), every run trying the built-in PBMC-leaning panel first, and Opus inventing labels outside the 13 allowed (plasma cell, mast cell, tuft cell). Each became a tool or prompt change.
+3. **Best-practice tools didn't improve scores yet.** Round 4 matches round 3 within noise (n = 2) and costs more per run, from extra steps. They're kept because they're the correct analysis (doublets, per-sample QC); their value should show on messier data.
+4. **The reviewer is now too strict to grade runs.** It approved none of 15 liver runs, including the one that beat the baseline. Approval needs recalibrating so it separates good runs from bad.
+5. **A scoring gap found and fixed.** One round-4 run ended unlabeled after `refine_clusters` (which cleared labels). It had been dropped from averages, which inflated them. Unlabeled runs now score 0, and refined sub-clusters keep their parent label until re-annotated.
+
+**Next:** recalibrate reviewer approval against marker evidence; n ≥ 5 Opus runs for a stable estimate; R-backed tools (scDblFinder, Seurat RPCA, SingleR); scBench for a cross-agent comparison.

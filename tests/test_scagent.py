@@ -373,14 +373,16 @@ def test_refine_clusters_splits_merged_types(tmp_path, h5ad_path):
     acc_before = (ws.adata.obs.cell_type.astype(str) == ws.adata.obs.truth.astype(str)).mean()
     assert acc_before < 0.6
     r = registry.call("refine_clusters", {"cluster_ids": ["0", "1"], "resolution": 0.3}, ws)
-    assert set(r["split"]) == {"0", "1"} and r["n_clusters"] >= 4 and "cell_type" not in ws.adata.obs
+    assert set(r["split"]) == {"0", "1"} and r["n_clusters"] >= 4
+    assert "cell_type" in ws.adata.obs and ws.adata.uns.get("labels_stale")        # parent labels kept
+    assert "predate the last refine_clusters" in registry.call("inspect_state", {}, ws)["warning"]
     labels = set(ws.adata.obs.leiden.astype(str))
     assert all(l.startswith(("0,", "1,")) for l in labels)          # each split separately
     for sub, g in ws.adata.obs.groupby("leiden", observed=True):    # children stay within parent
         assert set(g.truth.astype(str)) <= ({"T cell", "NK cell"} if sub.startswith("0,") else {"B cell", "Monocyte"})
     registry.call("annotate", {"marker_json": PANEL}, ws)
     acc_after = (ws.adata.obs.cell_type.astype(str) == ws.adata.obs.truth.astype(str)).mean()
-    assert acc_after > 0.95
+    assert acc_after > 0.95 and not ws.adata.uns.get("labels_stale")
     with pytest.raises(ToolError, match="Unknown cluster ids"):
         registry.call("refine_clusters", {"cluster_ids": ["999"]}, ws)
 
@@ -468,3 +470,13 @@ def test_cluster_scan_and_marker_table_flags_bad_label(tmp_path, h5ad_path):
     ws.adata.obs.loc[ws.adata.obs.leiden == b_cl, "cell_type"] = "T cell"
     bad = registry.call("marker_table", {"marker_json": PANEL}, ws)
     assert bad["flagged_clusters"] == [str(b_cl)] and "B cell" in bad["clusters"][str(b_cl)]["flag"]
+
+
+def test_unlabeled_output_scores_zero(tmp_path, h5ad_path):
+    import anndata as ad
+    from scagent import EvalCase, score
+    from scagent.evaluate import load_truth
+    a = ad.read_h5ad(h5ad_path)
+    case = EvalCase("x", h5ad_path, "g", truth_key="truth")
+    s = score(a, load_truth(case, a.obs_names, a.obs))
+    assert s["label_accuracy"] == 0.0 and s["macro_f1"] == 0.0 and "no cell_type" in s["error"]

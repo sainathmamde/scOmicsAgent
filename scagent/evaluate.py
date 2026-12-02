@@ -134,6 +134,12 @@ def score(adata, truth: pd.Series, pred_key: str = "cell_type", cluster_key: str
         c = adata.obs.loc[common, cluster_key].astype(str)
         out["ari"] = round(adjusted_rand_score(t, c), 3)
         out["nmi"] = round(normalized_mutual_info_score(t, c), 3)
+    if pred_key not in adata.obs:
+        # a run that produced no labels failed the task; score it 0 rather than dropping it
+        out["label_accuracy"] = 0.0
+        out["macro_f1"] = 0.0
+        out["error"] = "no cell_type labels in output"
+        return out
     if pred_key in adata.obs:
         p = map_labels(adata.obs.loc[common, pred_key], set(t.unique()), label_map or {})
         out["label_accuracy"] = round(float((p.values == t.values).mean()), 3)

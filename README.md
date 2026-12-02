@@ -8,7 +8,9 @@ You give it a dataset and a goal ("QC, cluster and annotate the immune cells"). 
 python -m scagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell types"
 ```
 
-**Result (PBMC 3k, published 8-type annotation, 5 runs each):** Claude Sonnet 5.5 agents with a Claude Opus 5.5 reviewer reached **94.7% ± 0.5% label accuracy**, above the best expert-tuned fixed pipeline (93.8%), choosing their own QC thresholds, resolution and markers, at about $0.50 per run. Sonnet alone averaged 92.8% ± 4.0%. Details are in [`benchmarks/pbmc3k`](benchmarks/pbmc3k).
+**Results so far**
+- **PBMC 3k** (published 8-type annotation, 5 runs each): Sonnet 5.5 agents with an Opus 5.5 reviewer reached **94.7% ± 0.5%** label accuracy, against 93.8% for the best expert-tuned fixed pipeline, at about $0.50 per run. Sonnet alone averaged 92.8% ± 4.0%. [Details](benchmarks/pbmc3k)
+- **Held-out human liver** (CELLxGENE, published after the models' training cutoff; 30,000 cells, 13 types): Opus 5.5 agents reached the baseline's accuracy in 3 of 4 runs and beat it on both accuracy and macro-F1 in one (0.816 / 0.857 vs 0.804 / 0.852). Sonnet stayed 4–10 points below. The write-up covers four rounds of fixes driven by audits of the agents' traces. [Details](benchmarks/liver2026)
 
 ## How it works
 
@@ -68,7 +70,7 @@ See `examples/quickstart.ipynb` for a run on PBMC 3k.
 
 ```bash
 python examples/demo_offline.py   # full workflow, a rule-based policy stands in for the LLM
-pytest -q                         # 15 tests: tools, invariants, eval, agent loop, backends, multi-agent review loop
+pytest -q                         # 39 tests: tools, best-practice QC, batch correction, eval, agent loop, backends, review loop
 ```
 
 Sample trace from the offline demo:

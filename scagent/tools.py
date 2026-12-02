@@ -763,9 +763,15 @@ def refine_clusters(ws: Workspace, cluster_ids: list, resolution: float = 0.5) -
         subs = lab[lab.str.startswith(c + ",")].value_counts()
         split[c] = {k: int(v) for k, v in subs.sort_index().items()} or {c: before[c]}
     ad.obs["leiden"] = lab.astype("category")
-    ad.obs.drop(columns=["cell_type"], errors="ignore", inplace=True)
+    # Keep each sub-cluster's parent label until annotate runs again, so a run can never end
+    # unlabeled; mark them stale so the agents know to re-annotate.
+    stale = "cell_type" in ad.obs
+    if stale:
+        ad.obs["cell_type"] = ad.obs["cell_type"].astype(str).astype("category")
+        ad.uns["labels_stale"] = True
     return {"split": split, "n_clusters": int(ad.obs["leiden"].nunique()),
-            "note": "cell_type labels were cleared; run annotate again"}
+            "note": ("sub-clusters keep their parent's label for now; run annotate again to label them "
+                     "individually") if stale else "run annotate to label the new clusters"}
 
 
 @registry.register(
@@ -935,6 +941,7 @@ def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.3) -> d
         calls[str(cl)] = {"cell_type": label, "score": _r(top.iloc[0]), "margin": _r(margin),
                           "runner_up": str(top.index[1]) if len(top) > 1 else None}
     ad.obs["cell_type"] = labels.map({k: v["cell_type"] for k, v in calls.items()}).astype("category")
+    ad.uns.pop("labels_stale", None)
     out = {"panel_types_used": list(used), "calls": calls, "low_confidence_clusters": flagged}
     if missing:
         out["genes_not_in_data"] = missing
@@ -986,6 +993,8 @@ def inspect_state(ws: Workspace) -> dict:
                          "n_genes": int(ad.n_vars), "artifacts": ws.artifacts}
     if "integration" in ad.uns:
         s["integration"] = dict(ad.uns["integration"])
+    if ad.uns.get("labels_stale"):
+        s["warning"] = "cell_type labels predate the last refine_clusters; run annotate again"
     if "leiden" in ad.obs:
         s["n_clusters"] = int(ad.obs["leiden"].nunique())
     if "cell_type" in ad.obs:
