@@ -9,7 +9,7 @@ description = "Multi-agent, tool-using LLM system for single-cell RNA-seq analys
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [{ name = "Sainath Mamde" }]
-license = { text = "MIT" }
+license = "MIT"
 dependencies = [
   "anthropic>=0.40",
   "openai>=1.40",

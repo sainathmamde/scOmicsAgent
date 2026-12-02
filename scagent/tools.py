@@ -311,9 +311,10 @@ def inv_mixing_improved(ws, r):
 
 # --------------------------------------------------------------------------- quality scorecard
 
-QUALITY_THRESHOLDS = {  # calibrated with benchmarks/calibrate_reviewer.py; see that script's output
+QUALITY_THRESHOLDS = {  # calibrated with benchmarks/calibrate_reviewer.py on 27 runs (Dec 1, 2026)
     "min_retention": 0.5,               # blocking below this
-    "min_marker_supported_frac": 0.80,  # share of cells whose label is backed by its markers
+    "min_marker_supported_frac": 0.90,  # share of cells whose label is backed by its markers
+                                        # (rho = +0.88 with accuracy; 0.90 gave the best separation)
     "max_unresolved_frac": 0.10,        # share of cells left 'Unresolved'
 }
 

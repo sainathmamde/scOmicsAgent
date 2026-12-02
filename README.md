@@ -96,6 +96,16 @@ The reviewer approves when nothing is blocking, unless it finds a specific error
 
 The thresholds are calibrated against runs with known accuracy: `benchmarks/calibrate_reviewer.py` recomputes the scorecard offline for every saved run, compares the verdicts with real accuracy, and sweeps the thresholds (no LLM calls needed).
 
+**Calibration on 27 runs (PBMC 3k + held-out liver, Dec 1, 2026).** "Good" means accuracy within 2 points of that dataset's baseline.
+
+| Approval rule | Balanced accuracy | Good runs approved | Bad runs rejected |
+|---|---|---|---|
+| Previous: LLM judgment | 0.657 | 5 / 13 | 13 / 14 |
+| Scorecard, marker support ≥ 0.80 | 0.714 | 13 / 13 | 6 / 14 |
+| **Scorecard, marker support ≥ 0.90 (default)** | **0.857** | **13 / 13** | **10 / 14** |
+
+Marker-supported cell share tracks accuracy closely (Spearman ρ = +0.88). The Unresolved share (ρ = −0.63) and cluster count (ρ = −0.52) track it less well. Caveats: the threshold was chosen on these same runs, so new runs are the real test. And marker support can't detect clusters that mix types in a way that differs from the published annotation (one PBMC run had 100% marker support at 86% accuracy).
+
 ## Follows sc-best-practices
 
 The tools follow the [single-cell best-practices book](https://www.sc-best-practices.org/) (Heumos et al.):
