@@ -11,6 +11,7 @@ from pathlib import Path
 import anndata as ad
 
 from scagent import EvalCase, Workspace, registry, score
+from scagent.tools import DEFAULT_MARKERS
 from scagent.evaluate import load_truth
 
 OUT = Path("benchmarks/pbmc3k/results")
@@ -37,7 +38,7 @@ def run(resolution, panel_name):
     steps = [("load_data", {"path": CASE.data_path}), ("qc_summary", {"mito_prefix": "MT-"}),
              ("filter_cells", {}), ("normalize_hvg", {}), ("embed", {}),
              ("cluster", {"resolution": resolution}),
-             ("annotate", {"marker_json": json.dumps(PBMC_PANEL)} if panel_name == "pbmc" else {})]
+             ("annotate", {"marker_json": json.dumps(PBMC_PANEL if panel_name == "pbmc" else DEFAULT_MARKERS)})]
     log = {n: registry.call(n, a, ws) for n, a in steps}
     truth = load_truth(CASE, ws.adata.obs_names)
     s = score(ws.adata, truth, label_map=BUILTIN_MAP if panel_name == "builtin" else {},

@@ -163,7 +163,10 @@ def run_benchmark(cases: list[EvalCase], make_orchestrator, out_root: str | Path
         truth = load_truth(case, raw.obs_names, raw.obs.to_memory() if hasattr(raw.obs, "to_memory") else raw.obs)
         raw.file.close()
         orch = make_orchestrator(out_dir)
-        res = orch.run(case.data_path, case.full_goal())
+        try:
+            res = orch.run(case.data_path, case.full_goal(), allowed_labels=case.label_vocab or None)
+        except TypeError:  # orchestrators without allowed_labels (e.g. test doubles)
+            res = orch.run(case.data_path, case.full_goal())
         out_file = out_dir / "processed.h5ad"
         if out_file.exists():
             processed = ad.read_h5ad(out_file)

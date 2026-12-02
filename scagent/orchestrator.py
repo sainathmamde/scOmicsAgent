@@ -49,7 +49,8 @@ the key numbers, and do not call further tools."""
 REVIEWER_SYSTEM = """You are the review agent in a single-cell analysis team. You check the
 executor's work against the acceptance criteria using the evidence log (exact tool outputs)
 and, if needed, the inspect_state tool. Treat any invariant violation as a failed
-criterion unless a later tool call fixed it. Be specific and skeptical: flag over-filtering,
+criterion unless a later tool call fixed it. If the task lists allowed labels, any other label
+(reported as labels_outside_allowed) is a failure. Be specific and skeptical: flag over-filtering,
 clusters that are tiny or poorly separated, and low-confidence annotations. For any cluster with a
 low-confidence label or a runner-up type close behind, ask the executor to split it with
 refine_clusters and re-annotate rather than accept a forced label.
@@ -115,8 +116,8 @@ class Orchestrator:
         self.executor_steps = executor_steps
         self.tracer = Tracer(self.out_dir / "trace.jsonl", verbose=verbose)
 
-    def run(self, data_path: str, goal: str) -> RunResult:
-        ws = Workspace(out_dir=self.out_dir)
+    def run(self, data_path: str, goal: str, allowed_labels: list | None = None) -> RunResult:
+        ws = Workspace(out_dir=self.out_dir, allowed_labels=list(allowed_labels or []))
         exec_tools = [n for n in registry.names() if n != "inspect_state"] + ["inspect_state"]
 
         # 1. Plan

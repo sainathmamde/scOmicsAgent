@@ -33,6 +33,7 @@ class Workspace:
     artifacts: list[str] = field(default_factory=list)  # files written
     violations: list[dict] = field(default_factory=list)  # invariant failures, for the reviewer
     source_path: str = ""  # raw input, so later rounds can always find it
+    allowed_labels: list = field(default_factory=list)  # label vocabulary for this task, if any
     modality: str = "rna"
 
     def require(self, step: str):
@@ -203,10 +204,15 @@ def inv_clusters(min_frac: float = 0.005, max_clusters: int = 60):
 
 def inv_annotation(max_unresolved_frac: float = 0.25):
     def check(ws, r):
+        msgs = []
         n = len(r["calls"])
         k = len(r["low_confidence_clusters"])
         if n and k / n > max_unresolved_frac:
-            return f"{k}/{n} clusters have low-confidence annotations"
+            msgs.append(f"{k}/{n} clusters have low-confidence annotations")
+        if r.get("labels_outside_allowed"):
+            msgs.append(f"labels not in the allowed list: {r['labels_outside_allowed']} "
+                        "(rename to the closest allowed label or 'Unresolved')")
+        return "; ".join(msgs) or None
     return check
 
 
@@ -638,8 +644,9 @@ def find_markers(ws: Workspace, n_genes: int = 6) -> dict:
 
 @registry.register(
     "Score clusters against a marker panel and assign each cluster its best cell type. "
-    "Pass marker_json to override the built-in panel. Low-confidence clusters are flagged.",
-    {"marker_json": "Optional JSON object {cell_type: [genes]}; empty uses the built-in panel",
+    "marker_json is required: write a panel for the cell types expected in this tissue. If the task "
+    "gives allowed labels, use exactly those names. Low-confidence clusters are flagged.",
+    {"marker_json": "JSON object {cell_type: [marker genes]} for this tissue (required)",
      "min_margin": "Minimum gap (in z-score units) between best and runner-up type to call it confident"},
     modality="rna", requires=['cluster'], invariants=[inv_annotation()])
 def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.3) -> dict:
@@ -653,10 +660,19 @@ def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.3) -> d
     import scipy.sparse as sp
     ws.require("cluster")
     ad = ws.adata
+    if not marker_json:
+        need = f" covering these labels: {ws.allowed_labels}" if ws.allowed_labels else ""
+        raise ToolError(
+            "Pass marker_json: a panel of marker genes for the cell types expected in THIS tissue"
+            f"{need}. Use find_markers output and known biology. There is no default panel "
+            f"(a generic one would mislabel tissue-specific types). Example format: "
+            f'{{"T cell": ["CD3D", "CD3E"], "B cell": ["MS4A1", "CD79A"]}}')
     try:
-        panel = json.loads(marker_json) if marker_json else DEFAULT_MARKERS
+        panel = json.loads(marker_json)
     except json.JSONDecodeError as e:
         raise ToolError(f"marker_json is not valid JSON: {e}")
+    if not isinstance(panel, dict) or not panel:
+        raise ToolError("marker_json must be a non-empty JSON object {cell_type: [genes]}")
     X = ad.layers["lognorm"] if "lognorm" in ad.layers else ad.X
     labels = ad.obs["leiden"]
     clusters = list(labels.cat.categories)
@@ -694,6 +710,15 @@ def annotate(ws: Workspace, marker_json: str = "", min_margin: float = 0.3) -> d
     out = {"panel_types_used": list(used), "calls": calls, "low_confidence_clusters": flagged}
     if missing:
         out["genes_not_in_data"] = missing
+    if ws.allowed_labels:
+        allowed = set(ws.allowed_labels) | {"Unresolved"}
+        outside = sorted({v["cell_type"] for v in calls.values()
+                          if v["cell_type"] not in allowed and not v["cell_type"].startswith("Unresolved")})
+        uncovered = sorted(set(ws.allowed_labels) - set(used))
+        if outside:
+            out["labels_outside_allowed"] = outside
+        if uncovered:
+            out["allowed_labels_without_markers"] = uncovered
     return out
 
 

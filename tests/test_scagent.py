@@ -5,6 +5,9 @@ import pytest
 from scagent import (LLMResponse, Orchestrator, ScriptedLLM, ToolAgent, ToolCall, ToolError,
                      Workspace, extract_json, registry)
 
+PANEL = json.dumps({"T cell": ["CD3D", "CD3E", "IL7R", "TRAC"], "NK cell": ["NKG7", "GNLY", "KLRD1"],
+                    "B cell": ["MS4A1", "CD79A", "CD79B"], "Monocyte": ["CD14", "LYZ", "S100A8"]})
+
 
 def tc(name, i, **inp):
     return ToolCall(id=f"t{i}", name=name, input=inp)
@@ -43,7 +46,7 @@ def test_full_tool_pipeline_recovers_cell_types(tmp_path, h5ad_path):
     registry.call("embed", {"n_pcs": 20}, ws)
     cl = registry.call("cluster", {"resolution": 0.3}, ws)
     assert 3 <= cl["n_clusters"] <= 8
-    ann = registry.call("annotate", {}, ws)
+    ann = registry.call("annotate", {"marker_json": PANEL}, ws)
     called = {v["cell_type"] for v in ann["calls"].values()}
     assert {"T cell", "B cell", "Monocyte", "NK cell"} <= called
     # agreement with ground truth
@@ -112,7 +115,7 @@ def simulated_team(h5ad_path):
             if isinstance(last, str) and "asked for revisions" in last:
                 state["rounds"] += 1
                 return LLMResponse("Re-clustering coarser.", [tc("cluster", 100, resolution=0.3),
-                                                              tc("annotate", 101)], "tool_use")
+                                                              tc("annotate", 101, marker_json=PANEL)], "tool_use")
             return LLMResponse("Done.")
         if system.startswith("You are the review agent"):
             ev = json.loads(last.split("Evidence log (most recent last):\n", 1)[1])
@@ -167,7 +170,7 @@ def test_cluster_invariant_and_eval_scores(tmp_path, h5ad_path):
     over = registry.call("cluster", {"resolution": 8.0}, ws)
     assert "invariant_violations" in over or over["n_clusters"] > 12
     registry.call("cluster", {"resolution": 0.3}, ws)
-    registry.call("annotate", {}, ws)
+    registry.call("annotate", {"marker_json": PANEL}, ws)
 
     raw = ad.read_h5ad(h5ad_path)
     case = EvalCase("synthetic", h5ad_path, "x", truth_key="truth", ignore_labels=["junk"])
@@ -366,7 +369,7 @@ def test_refine_clusters_splits_merged_types(tmp_path, h5ad_path):
     # simulate an under-clustered result: T and NK cells share cluster "0", B and Mono share "1"
     merge = {"T cell": "0", "NK cell": "0", "B cell": "1", "Monocyte": "1"}
     ws.adata.obs["leiden"] = ws.adata.obs.truth.astype(str).map(merge).astype("category")
-    ann = registry.call("annotate", {}, ws)
+    ann = registry.call("annotate", {"marker_json": PANEL}, ws)
     acc_before = (ws.adata.obs.cell_type.astype(str) == ws.adata.obs.truth.astype(str)).mean()
     assert acc_before < 0.6
     r = registry.call("refine_clusters", {"cluster_ids": ["0", "1"], "resolution": 0.3}, ws)
@@ -375,8 +378,27 @@ def test_refine_clusters_splits_merged_types(tmp_path, h5ad_path):
     assert all(l.startswith(("0,", "1,")) for l in labels)          # each split separately
     for sub, g in ws.adata.obs.groupby("leiden", observed=True):    # children stay within parent
         assert set(g.truth.astype(str)) <= ({"T cell", "NK cell"} if sub.startswith("0,") else {"B cell", "Monocyte"})
-    registry.call("annotate", {}, ws)
+    registry.call("annotate", {"marker_json": PANEL}, ws)
     acc_after = (ws.adata.obs.cell_type.astype(str) == ws.adata.obs.truth.astype(str)).mean()
     assert acc_after > 0.95
     with pytest.raises(ToolError, match="Unknown cluster ids"):
         registry.call("refine_clusters", {"cluster_ids": ["999"]}, ws)
+
+
+def test_annotate_requires_panel_and_flags_off_vocab_labels(tmp_path, h5ad_path):
+    ws = Workspace(out_dir=tmp_path, allowed_labels=["T cell", "NK cell", "B cell", "Monocyte"])
+    for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}),
+                    ("filter_cells", {"min_genes": 100, "max_pct_mt": 15.0}),
+                    ("normalize_hvg", {"n_top_genes": 500}), ("embed", {"n_pcs": 20}),
+                    ("cluster", {"resolution": 0.3})]:
+        registry.call(name, a, ws)
+    with pytest.raises(ToolError, match="Pass marker_json.*T cell"):
+        registry.call("annotate", {}, ws)
+    ok = registry.call("annotate", {"marker_json": PANEL}, ws)
+    assert "labels_outside_allowed" not in ok and "invariant_violations" not in ok
+    off = json.dumps({"T cell": ["CD3D", "CD3E"], "Natural killer": ["NKG7", "GNLY"],
+                      "B cell": ["MS4A1", "CD79A"], "Mast cell": ["CD14", "LYZ"]})
+    r = registry.call("annotate", {"marker_json": off}, ws)
+    assert set(r["labels_outside_allowed"]) == {"Natural killer", "Mast cell"}
+    assert set(r["allowed_labels_without_markers"]) == {"NK cell", "Monocyte"}
+    assert any("not in the allowed list" in v for v in r["invariant_violations"])
