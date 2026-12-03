@@ -3,7 +3,7 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "scagent"
+name = "scomicsagent"
 version = "0.1.0"
 description = "Multi-agent, tool-using LLM system for single-cell RNA-seq analysis"
 readme = "README.md"
@@ -30,10 +30,10 @@ dependencies = [
 dev = ["pytest"]
 
 [project.scripts]
-scagent = "scagent.__main__:main"
+scomicsagent = "scomicsagent.__main__:main"
 
 [tool.setuptools]
-packages = ["scagent"]
+packages = ["scomicsagent"]
 
 [tool.pytest.ini_options]
 filterwarnings = ["ignore::FutureWarning", "ignore::DeprecationWarning", "ignore::UserWarning"]

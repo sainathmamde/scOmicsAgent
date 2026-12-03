@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from scagent import (LLMResponse, Orchestrator, ScriptedLLM, ToolAgent, ToolCall, ToolError,
+from scomicsagent import (LLMResponse, Orchestrator, ScriptedLLM, ToolAgent, ToolCall, ToolError,
                      Workspace, extract_json, registry)
 
 PANEL = json.dumps({"T cell": ["CD3D", "CD3E", "IL7R", "TRAC"], "NK cell": ["NKG7", "GNLY", "KLRD1"],
@@ -159,8 +159,8 @@ def test_invariants_flag_overclustering_and_strict_qc(tmp_path, h5ad_path):
 
 
 def test_cluster_invariant_and_eval_scores(tmp_path, h5ad_path):
-    from scagent import EvalCase, score
-    from scagent.evaluate import load_truth
+    from scomicsagent import EvalCase, score
+    from scomicsagent.evaluate import load_truth
     import anndata as ad
     ws = Workspace(out_dir=tmp_path)
     for name, a in [("load_data", {"path": h5ad_path}), ("qc_summary", {}),
@@ -185,7 +185,7 @@ def test_cluster_invariant_and_eval_scores(tmp_path, h5ad_path):
 
 
 def test_benchmark_runs_full_workflow(tmp_path, h5ad_path):
-    from scagent import EvalCase, run_benchmark
+    from scomicsagent import EvalCase, run_benchmark
     policy, _ = simulated_team(h5ad_path)
     case = EvalCase("synthetic_pbmc", h5ad_path, "Cluster and annotate", truth_key="truth",
                     ignore_labels=["junk"])
@@ -230,8 +230,8 @@ def test_reload_and_processed_input_are_refused(tmp_path, h5ad_path):
 
 
 def test_benchmark_survives_missing_output(tmp_path, h5ad_path):
-    from scagent import EvalCase, run_benchmark
-    from scagent.orchestrator import RunResult
+    from scomicsagent import EvalCase, run_benchmark
+    from scomicsagent.orchestrator import RunResult
     class NoOutput:
         def __init__(self, d): self.d = d
         def run(self, path, goal):
@@ -243,7 +243,7 @@ def test_benchmark_survives_missing_output(tmp_path, h5ad_path):
 
 def test_label_matching_handles_agent_naming():
     import pandas as pd
-    from scagent.evaluate import map_labels
+    from scomicsagent.evaluate import map_labels
     truth = {"CD4 T cells", "CD8 T cells", "CD14+ Monocytes", "FCGR3A+ Monocytes", "B cells",
              "NK cells", "Dendritic cells", "Megakaryocytes"}
     pred = pd.Series(["CD4 T", "CD4 T naive", "CD4 T memory", "CD8 T cell", "CD14 monocyte",
@@ -262,7 +262,7 @@ def test_label_matching_handles_agent_naming():
 def test_sparse_array_getnnz_shim():
     import numpy as np
     import scipy.sparse as sp
-    import scagent  # noqa: F401  (applies the patch)
+    import scomicsagent  # noqa: F401  (applies the patch)
     a = sp.csr_array(np.array([[1, 0, 2], [0, 0, 3]]))
     assert list(a.getnnz(axis=1)) == [2, 1] and list(a.getnnz(axis=0)) == [1, 0, 2] and a.getnnz() == 3
 
@@ -281,7 +281,7 @@ def test_embed_on_large_dataset(tmp_path):
 
 
 def test_cache_breakpoints_do_not_mutate_transcript():
-    from scagent.llm import with_cache_breakpoints
+    from scomicsagent.llm import with_cache_breakpoints
     msgs = [{"role": "user", "content": "go"},
             {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "x", "input": {}}]},
             {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "{}"}]}]
@@ -474,8 +474,8 @@ def test_cluster_scan_and_marker_table_flags_bad_label(tmp_path, h5ad_path):
 
 def test_unlabeled_output_scores_zero(tmp_path, h5ad_path):
     import anndata as ad
-    from scagent import EvalCase, score
-    from scagent.evaluate import load_truth
+    from scomicsagent import EvalCase, score
+    from scomicsagent.evaluate import load_truth
     a = ad.read_h5ad(h5ad_path)
     case = EvalCase("x", h5ad_path, "g", truth_key="truth")
     s = score(a, load_truth(case, a.obs_names, a.obs))

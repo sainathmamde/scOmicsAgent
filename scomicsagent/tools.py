@@ -28,7 +28,7 @@ class ToolError(Exception):
 class Workspace:
     """Shared state that tools read and write."""
     adata: Any = None
-    out_dir: Path = Path("scagent_out")
+    out_dir: Path = Path("scomicsagent_out")
     history: list[str] = field(default_factory=list)  # completed steps, in order
     artifacts: list[str] = field(default_factory=list)  # files written
     violations: list[dict] = field(default_factory=list)  # invariant failures, for the reviewer

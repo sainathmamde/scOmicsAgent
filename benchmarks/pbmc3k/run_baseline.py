@@ -1,7 +1,7 @@
-"""No-LLM baseline on PBMC 3k: run the scAgent tools at fixed settings and score.
+"""No-LLM baseline on PBMC 3k: run the scOmicsAgent tools at fixed settings and score.
 
 This is the bar the agents have to beat. Two marker panels are compared:
-- builtin: scAgent's generic immune panel (coarse names), mapped onto published names
+- builtin: scOmicsAgent's generic immune panel (coarse names), mapped onto published names
 - pbmc:    canonical PBMC markers at the published granularity
 Usage: python benchmarks/pbmc3k/run_baseline.py
 """
@@ -10,9 +10,9 @@ from pathlib import Path
 
 import anndata as ad
 
-from scagent import EvalCase, Workspace, registry, score
-from scagent.tools import DEFAULT_MARKERS
-from scagent.evaluate import load_truth
+from scomicsagent import EvalCase, Workspace, registry, score
+from scomicsagent.tools import DEFAULT_MARKERS
+from scomicsagent.evaluate import load_truth
 
 OUT = Path("benchmarks/pbmc3k/results")
 CASE = EvalCase("pbmc3k", "data/pbmc3k_counts.h5ad", "QC, cluster and annotate PBMC cell types",

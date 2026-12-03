@@ -2,8 +2,8 @@
 import json
 from types import SimpleNamespace as NS
 
-from scagent import OpenAICompatLLM, ToolAgent, Workspace, make_llm, registry
-from scagent.llm import AnthropicLLM, parse_text_tool_calls, to_openai_messages
+from scomicsagent import OpenAICompatLLM, ToolAgent, Workspace, make_llm, registry
+from scomicsagent.llm import AnthropicLLM, parse_text_tool_calls, to_openai_messages
 
 
 class FakeOpenAI:

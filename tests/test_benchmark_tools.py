@@ -11,7 +11,7 @@ import pandas as pd
 import scipy.sparse as sp
 
 from conftest import make_pbmc_like
-from scagent import EvalCase, Orchestrator, ScriptedLLM, run_repeats, trace_cost
+from scomicsagent import EvalCase, Orchestrator, ScriptedLLM, run_repeats, trace_cost
 
 ROOT = Path(__file__).resolve().parents[1]
 ONTO = {"T cell": "CD4-positive, alpha-beta T cell", "B cell": "B cell", "Monocyte": "classical monocyte",
@@ -54,7 +54,7 @@ def test_make_case_handles_cellxgene_format(tmp_path):
 
 
 def test_ontology_labels_match_agent_names():
-    from scagent.evaluate import map_labels
+    from scomicsagent.evaluate import map_labels
     truth = {"CD4-positive, alpha-beta T cell", "classical monocyte", "natural killer cell", "B cell"}
     got = list(map_labels(pd.Series(["CD4 T cell", "Classical monocyte", "NK cell", "B cell"]), truth, {}))
     assert got == ["CD4-positive, alpha-beta T cell", "classical monocyte", "natural killer cell", "B cell"]
@@ -80,7 +80,7 @@ def test_finder_filters(tmp_path, monkeypatch):
 
 
 def test_run_repeats_and_cost(tmp_path, h5ad_path):
-    from test_scagent import simulated_team
+    from test_core import simulated_team
     case = EvalCase("syn", h5ad_path, "g", truth_key="truth", ignore_labels=["junk"])
 
     def make(d):
@@ -107,8 +107,8 @@ def test_run_repeats_and_cost(tmp_path, h5ad_path):
 
 
 def test_rescore_repeats_rebuilds_summary(tmp_path, h5ad_path):
-    from scagent import rescore_repeats
-    from test_scagent import simulated_team
+    from scomicsagent import rescore_repeats
+    from test_core import simulated_team
     case = EvalCase("syn", h5ad_path, "g", truth_key="truth", ignore_labels=["junk"])
     def make(d):
         policy, _ = simulated_team(h5ad_path)
@@ -131,8 +131,8 @@ def test_trace_cost_prices_cache(tmp_path):
 
 def test_rescore_repeats_without_runs_csv(tmp_path, h5ad_path):
     """Interrupted job: no runs.csv. Rescore must still work and price runs from traces."""
-    from scagent import rescore_repeats
-    from test_scagent import simulated_team
+    from scomicsagent import rescore_repeats
+    from test_core import simulated_team
     case = EvalCase("syn", h5ad_path, "g", truth_key="truth", ignore_labels=["junk"])
     def make(d):
         policy, _ = simulated_team(h5ad_path)

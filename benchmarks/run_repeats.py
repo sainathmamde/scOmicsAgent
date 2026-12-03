@@ -10,14 +10,14 @@ Setups:
   sonnet+opus   Sonnet agents, Opus 5.5 reviewer
   opus          all agents on Opus 5.5
   haiku         all agents on Claude Haiku 5.5
-  qwen          all agents on Qwen3.8-27B via vLLM ($SCAGENT_BASE_URL); cost reported as $0
+  qwen          all agents on Qwen3.8-27B via vLLM ($SCOMICSAGENT_BASE_URL); cost reported as $0
   qwen+opus     Qwen agents, Opus reviewer
 Outputs in benchmarks/results/<case>/: runs.csv, summary.csv, summary.md, one folder per run.
 """
 import argparse
 from pathlib import Path
 
-from scagent import EvalCase, Orchestrator, make_llm, run_repeats
+from scomicsagent import EvalCase, Orchestrator, make_llm, run_repeats
 
 PBMC3K = EvalCase("pbmc3k", "data/pbmc3k_counts.h5ad",
                   "QC, cluster and annotate the major PBMC cell types at the resolution of a standard PBMC atlas.",

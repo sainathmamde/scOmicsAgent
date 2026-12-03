@@ -1,9 +1,9 @@
 """CLI.
 
-    python -m scagent run data.h5ad --goal "..." --model claude
-    python -m scagent run data.h5ad --model vllm:Qwen/Qwen3.8-27B --base-url http://gpu-node:8000/v1
-    python -m scagent run data.h5ad --model qwen --reviewer-model claude-opus
-    python -m scagent ping --model qwen        # check the endpoint can do tool calls
+    python -m scomicsagent run data.h5ad --goal "..." --model claude
+    python -m scomicsagent run data.h5ad --model vllm:Qwen/Qwen3.8-27B --base-url http://gpu-node:8000/v1
+    python -m scomicsagent run data.h5ad --model qwen --reviewer-model claude-opus
+    python -m scomicsagent ping --model qwen        # check the endpoint can do tool calls
 """
 import argparse
 import json
@@ -27,17 +27,17 @@ def _ping(llm):
 
 
 def main():
-    ap = argparse.ArgumentParser(prog="scagent")
+    ap = argparse.ArgumentParser(prog="scomicsagent")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("run", "ping"):
         p = sub.add_parser(name)
         p.add_argument("--model", default=None,
-                       help="provider:model or preset (claude, claude-opus, qwen). Default: $SCAGENT_MODEL or claude")
+                       help="provider:model or preset (claude, claude-opus, qwen). Default: $SCOMICSAGENT_MODEL or claude")
         p.add_argument("--base-url", default=None, help="Endpoint for OpenAI-compatible providers")
         if name == "run":
             p.add_argument("data")
             p.add_argument("--goal", default="QC, cluster and annotate cell types in this dataset.")
-            p.add_argument("--out", default="scagent_out")
+            p.add_argument("--out", default="scomicsagent_out")
             p.add_argument("--reviewer-model", default=None, help="Optional different model for the reviewer")
             p.add_argument("--reviewer-base-url", default=None)
             p.add_argument("--max-rounds", type=int, default=3)

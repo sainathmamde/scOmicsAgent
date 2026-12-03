@@ -11,7 +11,7 @@ python benchmarks/pbmc3k/run_baseline.py   # no-LLM baseline at fixed settings
 
 ## Baseline (no LLM)
 
-The scAgent tools at default QC, normalization and embedding settings, with three Leiden resolutions and two marker panels. Annotation z-scores each marker gene's mean expression across clusters. A cluster whose best and runner-up types are closer than 0.3 z is labeled "Unresolved", which counts as wrong.
+The scOmicsAgent tools at default QC, normalization and embedding settings, with three Leiden resolutions and two marker panels. Annotation z-scores each marker gene's mean expression across clusters. A cluster whose best and runner-up types are closer than 0.3 z is labeled "Unresolved", which counts as wrong.
 
 | Panel | Resolution | Clusters | ARI | NMI | Label accuracy | Macro-F1 |
 |---|---|---|---|---|---|---|
@@ -70,7 +70,7 @@ Per run:
 ## Agent runs
 
 ```python
-from scagent import EvalCase, Orchestrator, make_llm, run_benchmark
+from scomicsagent import EvalCase, Orchestrator, make_llm, run_benchmark
 case = EvalCase("pbmc3k", "data/pbmc3k_counts.h5ad",
                 "QC, cluster and annotate the major PBMC cell types at the resolution of a standard PBMC atlas.",
                 labels_csv="data/pbmc3k_labels.csv")

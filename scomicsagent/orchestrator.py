@@ -111,7 +111,7 @@ def _preview(path: str) -> dict:
 
 
 class Orchestrator:
-    def __init__(self, llm, out_dir: str | Path = "scagent_out", max_rounds: int = 3,
+    def __init__(self, llm, out_dir: str | Path = "scomicsagent_out", max_rounds: int = 3,
                  executor_steps: int = 30, verbose: bool = True, reviewer_llm=None):
         self.llm = llm
         self.reviewer_llm = reviewer_llm or llm  # can use a different model as a second opinion

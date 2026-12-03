@@ -11,9 +11,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
 from conftest import make_pbmc_like  # noqa: E402
-from test_scagent import simulated_team  # noqa: E402
+from test_core import simulated_team  # noqa: E402
 
-from scagent import Orchestrator, ScriptedLLM  # noqa: E402
+from scomicsagent import Orchestrator, ScriptedLLM  # noqa: E402
 
 out = Path("demo_out")
 out.mkdir(exist_ok=True)

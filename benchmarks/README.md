@@ -18,6 +18,6 @@ python benchmarks/make_case.py --h5ad <url from the list> --name heldout1
 python benchmarks/run_repeats.py --case data/heldout1_case.json --n 3 --budget 5
 ```
 
-Cost per run is computed from each run's `trace.jsonl` token counts at the prices in `scagent/evaluate.py: PRICES`.
+Cost per run is computed from each run's `trace.jsonl` token counts at the prices in `scomicsagent/evaluate.py: PRICES`.
 
 By default `make_case.py` gives the agents the published label names (they are not told which cells are which), so names line up with the answer key. Use `--no-vocab` for the harder version, where the agents name types freely and names are fuzzy-matched.

@@ -10,8 +10,8 @@ import argparse
 import json
 from pathlib import Path
 
-from scagent import EvalCase, Workspace, registry, score
-from scagent.evaluate import load_truth
+from scomicsagent import EvalCase, Workspace, registry, score
+from scomicsagent.evaluate import load_truth
 
 
 def main():

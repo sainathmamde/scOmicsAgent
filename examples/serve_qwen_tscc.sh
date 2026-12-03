@@ -1,10 +1,10 @@
-# Serve Qwen3.8-27B with vLLM on a TSCC GPU node, then point scAgent at it.
+# Serve Qwen3.8-27B with vLLM on a TSCC GPU node, then point scOmicsAgent at it.
 # Paste this whole block into a login-node terminal. It defines functions and runs nothing
 # until you call them:
 #
 #   serve_qwen            # submit the GPU job (edit the SLURM settings below first)
 #   qwen_url              # wait for the server and print the URL to use
-#   ping_qwen             # check tool calling works through scAgent
+#   ping_qwen             # check tool calling works through scOmicsAgent
 #   stop_qwen             # cancel the job
 #
 # Needs one ~80 GB GPU (A100/H100) for bf16 weights (~54 GB) plus KV cache.
@@ -51,9 +51,9 @@ qwen_url() {
   for i in $(seq 1 120); do
     node=$(squeue -j "$jid" -h -o "%N" 2>/dev/null)
     if [ -n "$node" ] && grep -q "Application startup complete" "$log" 2>/dev/null; then
-      export SCAGENT_BASE_URL="http://$node:$QWEN_PORT/v1"
-      export SCAGENT_MODEL="vllm:$QWEN_MODEL"
-      echo "Ready: $SCAGENT_BASE_URL  (SCAGENT_BASE_URL and SCAGENT_MODEL exported in this shell)"
+      export SCOMICSAGENT_BASE_URL="http://$node:$QWEN_PORT/v1"
+      export SCOMICSAGENT_MODEL="vllm:$QWEN_MODEL"
+      echo "Ready: $SCOMICSAGENT_BASE_URL  (SCOMICSAGENT_BASE_URL and SCOMICSAGENT_MODEL exported in this shell)"
       return 0
     fi
     if [ -z "$(squeue -j "$jid" -h 2>/dev/null)" ]; then
@@ -65,8 +65,8 @@ qwen_url() {
 }
 
 ping_qwen() {
-  [ -z "$SCAGENT_BASE_URL" ] && { qwen_url || return 1; }
-  python -m scagent ping --model "vllm:$QWEN_MODEL" --base-url "$SCAGENT_BASE_URL"
+  [ -z "$SCOMICSAGENT_BASE_URL" ] && { qwen_url || return 1; }
+  python -m scomicsagent ping --model "vllm:$QWEN_MODEL" --base-url "$SCOMICSAGENT_BASE_URL"
 }
 
 stop_qwen() {

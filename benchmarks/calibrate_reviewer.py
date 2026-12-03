@@ -21,8 +21,8 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 
-from scagent import EvalCase
-from scagent.tools import QUALITY_THRESHOLDS, quality_scorecard
+from scomicsagent import EvalCase
+from scomicsagent.tools import QUALITY_THRESHOLDS, quality_scorecard
 
 PBMC3K = EvalCase("pbmc3k", "data/pbmc3k_counts.h5ad", "", labels_csv="data/pbmc3k_labels.csv")
 
@@ -119,7 +119,7 @@ def main():
             best = (t, r)
     print(f"\nBest threshold: {best[0]:.2f} (balanced accuracy {best[1]['balanced_acc']}). "
           f"Current setting: {QUALITY_THRESHOLDS['min_marker_supported_frac']:.2f}. "
-          "Set QUALITY_THRESHOLDS['min_marker_supported_frac'] in scagent/tools.py.")
+          "Set QUALITY_THRESHOLDS['min_marker_supported_frac'] in scomicsagent/tools.py.")
     out = Path("benchmarks/results/reviewer_calibration.csv")
     df.to_csv(out, index=False)
     print(f"Per-run table saved to {out}")

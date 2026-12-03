@@ -1,11 +1,11 @@
-# scAgent
+# scOmicsAgent
 
 A multi-agent, tool-using LLM system that runs single-cell RNA-seq analysis from a plain-language goal. Works with Claude or open-weight models such as Qwen.
 
 You give it a dataset and a goal ("QC, cluster and annotate the immune cells"). Four agents split the work: one plans, one carries out the plan with Scanpy tools, one checks the results and sends the work back when they fall short, and one writes the report. Every decision and tool call is logged.
 
 ```
-python -m scagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell types"
+python -m scomicsagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell types"
 ```
 
 **Results so far**
@@ -48,10 +48,10 @@ The Executor and Reviewer loop until the Reviewer approves or `max_rounds` is re
 Requires Python 3.12 or newer (3.13 recommended; older scanpy releases break on large datasets with current scipy/umap).
 
 ```bash
-conda create -n scagent python=3.13 && conda activate scagent
+conda create -n scomicsagent python=3.13 && conda activate scomicsagent
 pip install -e ".[dev]"
 export ANTHROPIC_API_KEY=...          # or serve an open model, see Models below
-python -m scagent run data.h5ad --goal "QC, cluster and annotate cell types" --out results/
+python -m scomicsagent run data.h5ad --goal "QC, cluster and annotate cell types" --out results/
 ```
 
 Outputs in `results/`: `report.md`, `plan.json`, `reviews.json`, `trace.jsonl`, `umap_leiden.png`, `umap_cell_type.png`, `processed.h5ad`.
@@ -59,7 +59,7 @@ Outputs in `results/`: `report.md`, `plan.json`, `reviews.json`, `trace.jsonl`, 
 From Python or Jupyter:
 
 ```python
-from scagent import Orchestrator, make_llm
+from scomicsagent import Orchestrator, make_llm
 res = Orchestrator(make_llm("claude"), out_dir="results").run("data.h5ad", "QC, cluster and annotate")
 print(res.approved, res.tokens)
 ```
@@ -140,7 +140,7 @@ On synthetic data with two fully separated donors (ARI 0.60 uncorrected), MNN re
 
 ## Models
 
-scAgent works with Claude and with any model behind an OpenAI-compatible API, including open-weight models you serve yourself. Pick one with `--model provider:model` or a preset:
+scOmicsAgent works with Claude and with any model behind an OpenAI-compatible API, including open-weight models you serve yourself. Pick one with `--model provider:model` or a preset:
 
 | `--model` | What it uses | Needs |
 |---|---|---|
@@ -152,9 +152,9 @@ scAgent works with Claude and with any model behind an OpenAI-compatible API, in
 | `openai:<id>` | OpenAI | `OPENAI_API_KEY` |
 
 ```bash
-python -m scagent ping --model qwen --base-url http://gpu-node:8000/v1      # can it call tools?
-python -m scagent run data.h5ad --model qwen --base-url http://gpu-node:8000/v1
-python -m scagent run data.h5ad --model qwen --reviewer-model claude-opus  # open executor, Claude reviewer
+python -m scomicsagent ping --model qwen --base-url http://gpu-node:8000/v1      # can it call tools?
+python -m scomicsagent run data.h5ad --model qwen --base-url http://gpu-node:8000/v1
+python -m scomicsagent run data.h5ad --model qwen --reviewer-model claude-opus  # open executor, Claude reviewer
 ```
 
 The planner, executor and writer share `--model`, and the reviewer can use a different one. Open models sometimes leave tool calls in plain text instead of the structured field. The backend recovers both the Hermes JSON form and the Qwen XML form, and malformed arguments come back to the model as a tool error it can fix.
@@ -164,7 +164,7 @@ The planner, executor and writer share `--model`, and the reviewer can use a dif
 Because the eval harness scores any backend against the same published labels, comparing models is one loop:
 
 ```python
-from scagent import EvalCase, Orchestrator, make_llm, run_benchmark
+from scomicsagent import EvalCase, Orchestrator, make_llm, run_benchmark
 for spec in ["claude", "qwen"]:
     run_benchmark(cases, lambda d: Orchestrator(make_llm(spec), d), f"bench/{spec.replace(':','_')}")
 ```
@@ -183,7 +183,7 @@ If a check fails (QC dropped more than half the cells, a cluster under 0.5% of c
 ## Evaluation against published labels
 
 ```python
-from scagent import EvalCase, Orchestrator, AnthropicLLM, run_benchmark
+from scomicsagent import EvalCase, Orchestrator, AnthropicLLM, run_benchmark
 
 cases = [EvalCase("pbmc3k", "data/pbmc3k.h5ad", "QC, cluster and annotate",
                   labels_csv="data/pbmc3k_labels.csv")]          # barcode,label
@@ -195,7 +195,7 @@ Each case is scored on cell retention, ARI/NMI of the clusters against the publi
 ## Adding a tool
 
 ```python
-from scagent import registry, Workspace
+from scomicsagent import registry, Workspace
 
 @registry.register("Run doublet detection with Scrublet.",
                    {"expected_rate": "Expected doublet rate"})
@@ -211,7 +211,7 @@ The schema, argument checks and tracing come for free, and the Executor sees the
 ## Layout
 
 ```
-scagent/
+scomicsagent/
   llm.py           Anthropic and OpenAI-compatible backends, tool-call recovery, make_llm, ScriptedLLM
   evaluate.py      EvalCase, scoring against published labels, run_benchmark
   tools.py         Tool registry, schema generation, 17 Scanpy tools, Workspace state

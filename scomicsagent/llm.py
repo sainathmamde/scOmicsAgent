@@ -68,7 +68,7 @@ class AnthropicLLM:
         import anthropic
 
         self.client = anthropic.Anthropic()
-        self.model = model or os.environ.get("SCAGENT_MODEL", "claude-sonnet-5-5")
+        self.model = model or os.environ.get("SCOMICSAGENT_MODEL", os.environ.get("SCAGENT_MODEL", "claude-sonnet-5-5"))
         self.max_tokens = max_tokens
         self.temperature = temperature
         self.max_retries = max_retries
@@ -298,10 +298,10 @@ def make_llm(spec: str | None = None, base_url: str | None = None, api_key: str 
         make_llm("openrouter:<model id>")                       # hosted, OPENROUTER_API_KEY
         make_llm("claude") / make_llm("qwen")                   # presets
 
-    A bare model name starting with 'claude' means Anthropic. SCAGENT_MODEL and
-    SCAGENT_BASE_URL set the defaults.
+    A bare model name starting with 'claude' means Anthropic. SCOMICSAGENT_MODEL and
+    SCOMICSAGENT_BASE_URL set the defaults (the older SCAGENT_* names also work).
     """
-    spec = spec or os.environ.get("SCAGENT_MODEL", "claude")
+    spec = spec or os.environ.get("SCOMICSAGENT_MODEL", os.environ.get("SCAGENT_MODEL", "claude"))
     spec = PRESETS.get(spec, spec)
     if ":" in spec and spec.split(":", 1)[0] in PROVIDERS:
         provider, model = spec.split(":", 1)
@@ -312,7 +312,7 @@ def make_llm(spec: str | None = None, base_url: str | None = None, api_key: str 
     if provider == "anthropic":
         return AnthropicLLM(model=model, **kw)
     default_url, key_env = PROVIDERS[provider]
-    url = base_url or os.environ.get("SCAGENT_BASE_URL") or default_url
+    url = base_url or os.environ.get("SCOMICSAGENT_BASE_URL") or os.environ.get("SCAGENT_BASE_URL") or default_url
     key = api_key or (os.environ.get(key_env) if key_env else None)
     if key_env and not key and provider != "openai":
         raise RuntimeError(f"{provider} needs {key_env} set")
