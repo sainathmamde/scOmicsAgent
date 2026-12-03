@@ -12,27 +12,6 @@ python -m scomicsagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell typ
 - **PBMC 3k** (published 8-type annotation, 5 runs each): Sonnet 5.5 agents with an Opus 5.5 reviewer reached **94.7% ± 0.5%** label accuracy, against 93.8% for the best expert-tuned fixed pipeline, at about $0.50 per run. Sonnet alone averaged 92.8% ± 4.0%. [Details](benchmarks/pbmc3k)
 - **Held-out human liver** (CELLxGENE, published after the models' training cutoff; 30,000 cells, 13 types): Opus 5.5 agents reached the baseline's accuracy in 3 of 4 runs and beat it on both accuracy and macro-F1 in one (0.816 / 0.857 vs 0.804 / 0.852). Sonnet stayed 4–10 points below. The write-up covers four rounds of fixes driven by audits of the agents' traces. [Details](benchmarks/liver2026)
 
-## Senescence agent (SenLearner)
-
-`Orchestrator(..., mode="senescence")` runs a second workflow on annotated data. The agents find senescent cells in each cell type with [SenLearner](https://github.com/sainathmamde/SenLearner) and accept the calls only on independent evidence.
-
-| Tool | Wraps | What it adds |
-|---|---|---|
-| `sen_label` | SenLearner `score_signature` + `label_cells` | species-aware signature and CDK-inhibitor matching; labelled-cell counts per cell type |
-| `sen_train` | `SenLearner.fit_predict` | trains per cell type, keeping signature and CDK-inhibitor genes out of the features by default |
-| `sen_explain` | `coefficients` | top genes, and how many are just signature genes |
-| `sen_validate` | new | evidence the training labels can't contain: more calls in old than young, held-out SASP/arrest genes higher in called cells, calls spread across samples, no QC confound, no proliferation |
-
-**Why validation is separate:** SenLearner's training labels come from a signature score, so cross-validated ROC-AUC near 1 shows the model can relearn its own labels, not that the cells are senescent. The reviewer is instructed never to cite it. In the tests, a trap dataset whose "senescent" cells are really low-quality cells still gets CV AUC above 0.9, and `sen_validate` rejects it (held-out genes, age association and QC confound fail). Real synthetic senescence passes all five checks.
-
-```bash
-pip install -e ".[senescence]"
-python benchmarks/run_senescence.py --data data/liver_counts.h5ad --signature data/signature.txt \
-    --cell-type-key cell_type --sample-key sample --age-key age --truth data/published_calls.csv --setups opus --n 3
-```
-
-It compares the agents with SenLearner's published defaults on the same data and validation, and scores both against published calls when given (precision, recall, F1, AUROC).
-
 ## How it works
 
 ```mermaid
@@ -262,9 +241,35 @@ scomicsagent/
   tools.py         Tool registry, schema generation, 17 Scanpy tools, Workspace state
   agent.py         ToolAgent loop, error handling, allow-list, Tracer
   orchestrator.py  Planner / Executor / Reviewer / Writer workflow
-tests/             Synthetic data with known cell types; offline tests of the whole system
+  reward.py        Ground-truth-free reward (marker support, cluster stability, resolved share, batch mixing)
+  failures.py      Failure taxonomy: detects known failure classes from run traces
+  mcp_server.py    MCP server exposing the tools
+  senescence.py    Optional SenLearner workflow (see the end of this page)
+benchmarks/        Cases, baselines, repeats, calibration, failure taxonomy, reward study, regression suite
+tests/             Synthetic data with known answers; offline tests of the whole system
 examples/          Offline demo and a Jupyter quickstart
 ```
+
+## Additional workflow: senescence detection with SenLearner
+
+This is a separate, optional workflow. Everything above is about cell-type annotation. `Orchestrator(..., mode="senescence")` runs on data that's already annotated. The agents find senescent cells in each cell type with [SenLearner](https://github.com/sainathmamde/SenLearner) and accept the calls only on independent evidence.
+
+| Tool | Wraps | What it adds |
+|---|---|---|
+| `sen_label` | SenLearner `score_signature` + `label_cells` | species-aware signature and CDK-inhibitor matching; labelled-cell counts per cell type |
+| `sen_train` | `SenLearner.fit_predict` | trains per cell type, keeping signature and CDK-inhibitor genes out of the features by default |
+| `sen_explain` | `coefficients` | top genes, and how many are just signature genes |
+| `sen_validate` | new | evidence the training labels can't contain: more calls in old than young, held-out SASP/arrest genes higher in called cells, calls spread across samples, no QC confound, no proliferation |
+
+**Why validation is separate:** SenLearner's training labels come from a signature score, so cross-validated ROC-AUC near 1 shows the model can relearn its own labels, not that the cells are senescent. The reviewer is instructed never to cite it. In the tests, a trap dataset whose "senescent" cells are really low-quality cells still gets CV AUC above 0.9, and `sen_validate` rejects it (held-out genes, age association and QC confound fail). Real synthetic senescence passes all five checks.
+
+```bash
+pip install -e ".[senescence]"
+python benchmarks/run_senescence.py --data data/liver_counts.h5ad --signature data/signature.txt \
+    --cell-type-key cell_type --sample-key sample --age-key age --truth data/published_calls.csv --setups opus --n 3
+```
+
+It compares the agents with SenLearner's published defaults on the same data and validation, and scores both against published calls when given (precision, recall, F1, AUROC).
 
 ## Roadmap
 
