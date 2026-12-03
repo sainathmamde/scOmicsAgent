@@ -19,6 +19,7 @@ dependencies = [
   "harmonypy",
   "scanorama",
   "bbknn",
+  "mcp>=2.0",
   "anndata",
   "python-igraph",
   "leidenalg",
@@ -31,6 +32,7 @@ dev = ["pytest"]
 
 [project.scripts]
 scomicsagent = "scomicsagent.__main__:main"
+scomicsagent-mcp = "scomicsagent.mcp_server:main"
 
 [tool.setuptools]
 packages = ["scomicsagent"]

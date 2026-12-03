@@ -138,6 +138,16 @@ Every method reports **batch mixing** before and after, measured the same way: t
 
 On synthetic data with two fully separated donors (ARI 0.60 uncorrected), MNN recovered the cell types perfectly (ARI 1.00), Scanorama reached 0.75 and Harmony 0.71. ComBat and BBKNN didn't improve clustering, and the invariant flagged ComBat.
 
+## Use the tools from any MCP client
+
+All the analysis tools (plus `quality_report`, `reward` and `reset_workspace`) are exposed as an MCP server, so Claude Desktop, Claude Code or any other MCP client can run an analysis step by step with the same schemas, checks and invariants the agents use:
+
+```json
+{"mcpServers": {"scomicsagent": {"command": "scomicsagent-mcp"}}}
+```
+
+or run `python -m scomicsagent.mcp_server` (stdio). The tools share one workspace per server process. `tests/test_mcp.py` runs a full analysis through a real MCP client.
+
 ## Models
 
 scOmicsAgent works with Claude and with any model behind an OpenAI-compatible API, including open-weight models you serve yourself. Pick one with `--model provider:model` or a preset:
