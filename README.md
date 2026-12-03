@@ -70,7 +70,7 @@ See `examples/quickstart.ipynb` for a run on PBMC 3k.
 
 ```bash
 python examples/demo_offline.py   # full workflow, a rule-based policy stands in for the LLM
-pytest -q                         # 39 tests: tools, best-practice QC, batch correction, eval, agent loop, backends, review loop
+pytest -q                         # tools, best-practice QC, batch correction, reward, failure taxonomy, MCP, eval, agent loop
 ```
 
 Sample trace from the offline demo:
@@ -137,6 +137,20 @@ Ambient-RNA correction (SoupX) isn't included, because public processed files us
 Every method reports **batch mixing** before and after, measured the same way: the entropy of donor labels among each cell's neighbours on the clustering graph (0 = separated, 1 = fully mixed). An invariant flags any method that leaves batches separated, and the reviewer sees it. Two caveats are built in. BBKNN mixes neighbours by construction, so its mixing score is marked as not meaningful. If Harmony finds every one of its clusters is single-batch (so its correction is exactly zero), it retries with softer assignments and says so.
 
 On synthetic data with two fully separated donors (ARI 0.60 uncorrected), MNN recovered the cell types perfectly (ARI 1.00), Scanorama reached 0.75 and Harmony 0.71. ComBat and BBKNN didn't improve clustering, and the invariant flagged ComBat.
+
+## Regression testing
+
+Unit tests check that the code runs. `benchmarks/regression.py` checks that the system still works:
+
+| Level | Cost | Fails when |
+|---|---|---|
+| `offline` | free | the no-LLM pipeline's accuracy, macro-F1, ARI or retention on a benchmark moves more than 0.01 from the recorded value |
+| `agent` | about $0.50 | the agents' mean accuracy on PBMC 3k falls more than 2 points below the recorded floor |
+| `failures` | free | a failure class that was fixed (default panel, reloads, off-vocabulary labels, unlabeled output, cluster thrashing) reappears in new runs |
+
+Recorded values are in `benchmarks/regression_expected.json`. After an intentional change, re-record with `--update` and explain it in the commit.
+
+The offline level has already caught a sensitivity worth knowing about. Switching the default QC to MAD-based filtering removed 12 more PBMC cells. That shifted the PCA enough that, at a fixed resolution of 0.6, the two monocyte subtypes merged and macro-F1 fell from 0.914 to 0.696. Subtype separation at any single resolution is fragile, which is why the agents scan resolutions and check markers.
 
 ## Use the tools from any MCP client
 

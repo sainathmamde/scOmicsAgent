@@ -84,3 +84,17 @@ def test_taxonomy_script_end_to_end(tmp_path, h5ad_path):
     assert "syn r1 (n=2)" in md and "resolution_walk_down" in md
     per = pd.read_csv(tmp_path / "results" / "failure_taxonomy.csv")
     assert len(per) == 2 and not per["unlabeled_output"].any()
+
+
+def test_regression_failures_command(tmp_path):
+    """`regression.py failures` exits 1 when a fixed failure class reappears in a run."""
+    good = tmp_path / "res" / "sonnet" / "rep1" / "case"
+    bad = tmp_path / "res" / "sonnet" / "rep2" / "case"
+    for d in (good, bad):
+        d.mkdir(parents=True)
+    (good / "trace.jsonl").write_text(json.dumps(ev_call("load_data", path="x")) + "\n")
+    (bad / "trace.jsonl").write_text("\n".join(json.dumps(e) for e in [ev_call("load_data", path="x"),
+                                                                        ev_call("load_data", path="y")]) + "\n")
+    r = subprocess.run([sys.executable, "-W", "ignore", str(ROOT / "benchmarks/regression.py"), "failures",
+                        "--results", str(tmp_path / "res")], capture_output=True, text=True)
+    assert r.returncode == 1 and "reload_reset" in r.stdout and "[ok]" in r.stdout

@@ -1,0 +1,10 @@
+{
+  "offline": {
+    "pbmc3k": {
+      "label_accuracy": 0.887,
+      "macro_f1": 0.696,
+      "ari": 0.618,
+      "retention": 0.995
+    }
+  }
+}
