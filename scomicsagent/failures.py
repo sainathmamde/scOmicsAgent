@@ -209,8 +209,8 @@ TAXONOMY: list[FailureClass] = [
     FailureClass("batch_ignored", "Batch columns present but no integration", "integrate tool; prompts", _no_batch),
     FailureClass("review_exhausted", "Hit the review-round limit without approval",
                  "evidence-based approval rule (blocking vs advisory)", _review_exhausted),
-    FailureClass("circular_panel", "Panel built from the same clusters' DE genes (marker support by construction)",
-                 "flagged here; candidate guard for the reward function", _circular_panel),
+    FailureClass("circular_panel", "Panel copied mostly from the same clusters' DE output (a flag, not proof: "
+                 "canonical markers are DE too)", "reference-backed marker support (knowledge layer)", _circular_panel),
 ]
 
 
