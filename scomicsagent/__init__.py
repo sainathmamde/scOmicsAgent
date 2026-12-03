@@ -32,5 +32,6 @@ from .evaluate import (EvalCase, rescore, rescore_repeats, run_benchmark, run_re
 from .llm import AnthropicLLM, LLMResponse, OpenAICompatLLM, ScriptedLLM, ToolCall, make_llm
 from .orchestrator import Orchestrator, RunResult
 from .tools import ToolError, ToolRegistry, Workspace, registry
+from . import senescence  # noqa: F401  (registers sen_* tools)
 
 __version__ = "0.1.0"

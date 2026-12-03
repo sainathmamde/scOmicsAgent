@@ -69,6 +69,44 @@ appear in the evidence log; do not invent values. Markdown with sections:
 ## Review outcome, ## Caveats and next steps. Keep it under 500 words."""
 
 
+SEN_PLANNER = """You are the planning agent for a senescence analysis with SenLearner. The data are
+already annotated with cell types. Write a short plan. Available tools: {tools}.
+Reply with ONLY a JSON object:
+{{"cell_type_key": "...", "sample_key": "...", "age_key": "... or empty",
+  "steps": [{{"tool": "<tool>", "why": "<one line>", "params_hint": {{...}}}}],
+  "acceptance_criteria": ["<checkable criterion>", ...]}}
+Typical order: load_data, qc_summary, normalize_hvg, sen_label, sen_train, sen_explain, sen_validate.
+Acceptance criteria must rest on sen_validate (held-out genes, age association, sample spread, QC
+confound, proliferation), never on cross-validation ROC-AUC, which is high by construction."""
+
+SEN_EXECUTOR = """You are the execution agent for a SenLearner senescence analysis. Act only through the
+tools. Load the raw data once, run qc_summary and normalize_hvg, then sen_label with the task's
+signature and the right cell-type / sample columns (inspect load_data's obs_columns). If a cell type is
+skipped for too few labelled cells, consider adjusting top_frac/bottom_frac or min_class_size, but do
+not lower them so far that labels become noise. Train with sen_train (keep the signature genes out of
+the features unless there is a reason), inspect sen_explain for at least the main cell types, and run
+sen_validate with the age column if one exists. If a validation check fails, investigate (e.g. a QC
+confound: tighten QC; one sample dominating: check that sample) and re-run. CV ROC-AUC is not
+evidence. When done, summarise calls per cell type and the validation outcome, and stop."""
+
+SEN_REVIEWER = """You review a SenLearner senescence analysis. Base the verdict on sen_validate evidence
+only. Cross-validated ROC-AUC near 1 is expected by construction (labels come from the signature) and
+must never be cited as validation. Approve only if sen_validate was run, at least 3 checks were
+actually tested, and none failed. If a check failed, ask for a specific investigation or fix.
+Reply with ONLY a JSON object:
+{"verdict": "approve" | "revise", "blocking": ["..."], "advisory": ["..."],
+ "criteria": [{"criterion": "...", "pass": true|false, "evidence": "..."}],
+ "instructions": "<concrete fixes if revise>"}"""
+
+SEN_WRITER = """You write the report for a senescence analysis with SenLearner. Use ONLY numbers in the
+evidence log. Sections: ## Summary, ## Methods (signature, labelling thresholds, model, features),
+## Senescent cells per cell type, ## Validation (each check and its result; state plainly that CV
+ROC-AUC is not validation), ## Caveats. Under 500 words."""
+
+SEN_TOOLS = ["load_data", "qc_summary", "qc_filter_mad", "normalize_hvg", "sen_label", "sen_train",
+             "sen_explain", "sen_validate", "inspect_state", "save_data"]
+
+
 @dataclass
 class RunResult:
     plan: dict
@@ -112,7 +150,10 @@ def _preview(path: str) -> dict:
 
 class Orchestrator:
     def __init__(self, llm, out_dir: str | Path = "scomicsagent_out", max_rounds: int = 3,
-                 executor_steps: int = 30, verbose: bool = True, reviewer_llm=None):
+                 executor_steps: int = 30, verbose: bool = True, reviewer_llm=None, mode: str = "annotate"):
+        if mode not in ("annotate", "senescence"):
+            raise ValueError("mode must be 'annotate' or 'senescence'")
+        self.mode = mode
         self.llm = llm
         self.reviewer_llm = reviewer_llm or llm  # can use a different model as a second opinion
         self.out_dir = Path(out_dir)
@@ -122,21 +163,26 @@ class Orchestrator:
 
     def run(self, data_path: str, goal: str, allowed_labels: list | None = None) -> RunResult:
         ws = Workspace(out_dir=self.out_dir, allowed_labels=list(allowed_labels or []))
-        exec_tools = [n for n in registry.names() if n != "inspect_state"] + ["inspect_state"]
+        sen = self.mode == "senescence"
+        if sen:
+            exec_tools = SEN_TOOLS
+        else:
+            exec_tools = [n for n in registry.names() if n != "inspect_state" and not n.startswith("sen_")] + ["inspect_state"]
 
         # 1. Plan
         planner = ToolAgent("planner", self.llm,
-                            PLANNER_SYSTEM.format(tools=", ".join(exec_tools)),
+                            (SEN_PLANNER if sen else PLANNER_SYSTEM).format(tools=", ".join(exec_tools)),
                             max_steps=1, tracer=self.tracer)
         preview = _preview(data_path)
         plan_txt = planner.run(f"Goal: {goal}\nData path: {data_path}\nPreview: {json.dumps(preview)}").final_text
         plan = extract_json(plan_txt)
         self.tracer.log("orchestrator", "plan", plan=plan)
 
-        executor = ToolAgent("executor", self.llm, EXECUTOR_SYSTEM, registry, exec_tools,
+        executor = ToolAgent("executor", self.llm, SEN_EXECUTOR if sen else EXECUTOR_SYSTEM, registry, exec_tools,
                              max_steps=self.executor_steps, tracer=self.tracer)
-        reviewer = ToolAgent("reviewer", self.reviewer_llm, REVIEWER_SYSTEM, registry,
-                             ["quality_report", "inspect_state", "marker_table"], max_steps=6, tracer=self.tracer)
+        reviewer = ToolAgent("reviewer", self.reviewer_llm, SEN_REVIEWER if sen else REVIEWER_SYSTEM, registry,
+                             ["inspect_state"] if sen else ["quality_report", "inspect_state", "marker_table"],
+                             max_steps=6, tracer=self.tracer)
 
         # 2. Execute <-> review loop
         evidence: list[dict] = []
@@ -181,7 +227,7 @@ class Orchestrator:
             registry.call("save_data", {"filename": "processed.h5ad"}, ws)
 
         # 4. Report
-        writer = ToolAgent("writer", self.llm, WRITER_SYSTEM, max_steps=1, tracer=self.tracer)
+        writer = ToolAgent("writer", self.llm, SEN_WRITER if sen else WRITER_SYSTEM, max_steps=1, tracer=self.tracer)
         report = writer.run(f"Goal: {goal}\nPlan: {json.dumps(plan)}\nReviews: {json.dumps(reviews)}\n"
                             f"Approved: {approved}\nEvidence log:\n{json.dumps(evidence, indent=1)}").final_text
         self.out_dir.mkdir(parents=True, exist_ok=True)

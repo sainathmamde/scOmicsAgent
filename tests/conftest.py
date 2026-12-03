@@ -64,3 +64,67 @@ def make_two_donor(n_per_type=200, seed=1) -> ad.AnnData:
     a1.obs["donor_id"], a2.obs["donor_id"] = "A", "B"
     a2.obs_names = [f"b{i}" for i in range(a2.n_obs)]
     return ad.concat([a1, a2])
+
+
+SEN_SIGNATURE = [f"SIG{i}" for i in range(40)] + ["CDKN1A", "CDKN2A"]
+
+
+def make_senescence_data(confounded: bool = False, n_per_sample=600, seed=0) -> ad.AnnData:
+    """Annotated counts with hidden senescent cells.
+
+    Real (confounded=False): senescent cells are 15% of old and 3% of young samples; they express
+    the signature, CDK inhibitors and SASP genes that are NOT in the signature, and cycle less.
+    Trap (confounded=True): 'signature-high' cells are low-quality cells (few genes, high mito)
+    with no SASP and no age link: validation must reject them.
+    """
+    rng = np.random.default_rng(seed)
+    sig = [f"SIG{i}" for i in range(40)]
+    sasp = ["IL6", "CXCL1", "CCL2", "SERPINE1", "MMP3", "GDF15", "IGFBP7"]
+    prolif = ["MKI67", "TOP2A", "PCNA", "MCM2"]
+    types = {"Hepatocyte": ["ALB", "APOA1", "TF"], "Kupffer": ["CD5L", "MARCO", "VSIG4"], "Endothelial": ["STAB2", "CLEC4G", "VWF"]}
+    markers = [g for gs in types.values() for g in gs]
+    mt = [f"MT-{x}" for x in ["CO1", "CO2", "ND1", "ND2", "ATP6"]]
+    filler = [f"GENE{i}" for i in range(400)]
+    genes = sig + ["CDKN1A", "CDKN2A", "CDKN1B"] + sasp + prolif + markers + mt + filler
+    gi = {g: i for i, g in enumerate(genes)}
+    base = rng.gamma(0.6, 1.0, len(genes))
+    rows, obs = [], []
+    for sample in ["young_1", "young_2", "old_1", "old_2"]:
+        old = sample.startswith("old")
+        for _ in range(n_per_sample):
+            ct = rng.choice(list(types), p=[0.5, 0.3, 0.2])
+            mu = base.copy()
+            for g in types[ct]:
+                mu[gi[g]] = 10
+            for g in mt:
+                mu[gi[g]] = 2
+            for g in prolif:
+                mu[gi[g]] = 0.8
+            truth = False
+            if not confounded:
+                truth = rng.random() < (0.15 if old else 0.03)
+                if truth:
+                    for g in sig:
+                        mu[gi[g]] += 1.8
+                    for g in ["CDKN1A", "CDKN2A"]:
+                        mu[gi[g]] += 3
+                    for g in sasp:
+                        mu[gi[g]] += 3
+                    for g in prolif:
+                        mu[gi[g]] = 0.1
+            else:
+                truth = rng.random() < 0.08
+                if truth:  # low-quality cells that happen to be signature/CDKI-high
+                    mu *= 0.3
+                    for g in sig:
+                        mu[gi[g]] += 1.8
+                    for g in ["CDKN1A", "CDKN2A"]:
+                        mu[gi[g]] += 3
+                    for g in mt:
+                        mu[gi[g]] = 12
+            rows.append(rng.poisson(mu * rng.lognormal(0, 0.25)))
+            obs.append({"cell_type": ct, "sample": sample, "age_group": "old" if old else "young",
+                        "sen_truth": truth})
+    X = sp.csr_matrix(np.vstack(rows).astype(np.float32))
+    o = pd.DataFrame(obs, index=[f"s{i}" for i in range(len(obs))])
+    return ad.AnnData(X, obs=o, var=pd.DataFrame(index=genes))
