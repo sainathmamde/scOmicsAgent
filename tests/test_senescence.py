@@ -44,7 +44,8 @@ def test_confounded_trap_fails_validation(tmp_path):
     assert max(v["cv_roc_auc"] for v in tr["per_cell_type"].values()) > 0.9
     assert val["recommended_verdict"] == "revise"
     failed = {k for k, v in val["checks"].items() if v["status"] == "fail"}
-    assert {"heldout_genes", "age_association", "qc_confound"} & failed, val["checks"]
+    # all three independent signals reject the trap (age needs significance, not just direction)
+    assert {"heldout_genes", "age_association", "qc_confound"} <= failed, val["checks"]
 
 
 def test_sen_tools_errors(tmp_path):

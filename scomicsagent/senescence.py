@@ -256,11 +256,12 @@ def sen_validate(ws: Workspace, age_key: str = "", heldout_genes: list | None = 
                 tab = [[int((o & called).sum()), int((o & ~called).sum())], [int((y & called).sum()), int((y & ~called).sum())]]
                 _, p = fisher_exact(tab, alternative="greater")
                 per[ct] = {"frac_old": _r(called[o].mean()), "frac_young": _r(called[y].mean()), "p": float(f"{p:.2g}")}
-            ups = [v["frac_old"] > v["frac_young"] for v in per.values()]
+            # direction alone is not evidence: noise passes it half the time; require p < 0.05
+            ups = [v["frac_old"] > v["frac_young"] and v["p"] < 0.05 for v in per.values()]
             status = "pass" if per and sum(ups) >= max(1, int(np.ceil(len(ups) / 2))) else ("fail" if per else "not_tested")
             checks["age_association"] = {"status": status, "split": how, "per_cell_type": per}
             if status == "fail":
-                blocking.append("calls are not more frequent in old than young samples in most cell types")
+                blocking.append("calls are not significantly more frequent in old than young samples in most cell types")
     else:
         checks["age_association"] = {"status": "not_tested", "reason": "no age_key given"}
 
