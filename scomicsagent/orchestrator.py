@@ -69,6 +69,17 @@ appear in the evidence log; do not invent values. Markdown with sections:
 ## Review outcome, ## Caveats and next steps. Keep it under 500 words."""
 
 
+# Reviewer used for the "judgment" ablation: the original design, no scorecard, own judgment only.
+JUDGMENT_REVIEWER = """You are the review agent in a single-cell analysis team. You check the
+executor's work against the acceptance criteria using the evidence log (exact tool outputs) and, if
+needed, the inspect_state tool. Use your expert judgment.
+Reply with ONLY a JSON object:
+{"verdict": "approve" | "revise",
+ "criteria": [{"criterion": "...", "pass": true|false, "evidence": "..."}],
+ "instructions": "<concrete next steps for the executor if revise, else empty>"}"""
+
+REVIEWER_MODES = ("evidence_llm", "judgment_llm", "scorecard", "none")
+
 SEN_PLANNER = """You are the planning agent for a senescence analysis with SenLearner. The data are
 already annotated with cell types. Write a short plan. Available tools: {tools}.
 Reply with ONLY a JSON object:
@@ -150,10 +161,20 @@ def _preview(path: str) -> dict:
 
 class Orchestrator:
     def __init__(self, llm, out_dir: str | Path = "scomicsagent_out", max_rounds: int = 3,
-                 executor_steps: int = 30, verbose: bool = True, reviewer_llm=None, mode: str = "annotate"):
+                 executor_steps: int = 30, verbose: bool = True, reviewer_llm=None, mode: str = "annotate",
+                 reviewer_mode: str = "evidence_llm"):
+        """reviewer_mode (annotation mode; for ablations):
+          evidence_llm  LLM reviewer that must base its verdict on quality_report (default)
+          judgment_llm  LLM reviewer using its own judgment, no scorecard (the original design)
+          scorecard     no LLM: verdict = quality_report's recommended verdict
+          none          no review: the first execution is accepted
+        """
         if mode not in ("annotate", "senescence"):
             raise ValueError("mode must be 'annotate' or 'senescence'")
+        if reviewer_mode not in REVIEWER_MODES:
+            raise ValueError(f"reviewer_mode must be one of {REVIEWER_MODES}")
         self.mode = mode
+        self.reviewer_mode = reviewer_mode
         self.llm = llm
         self.reviewer_llm = reviewer_llm or llm  # can use a different model as a second opinion
         self.out_dir = Path(out_dir)
@@ -180,8 +201,10 @@ class Orchestrator:
 
         executor = ToolAgent("executor", self.llm, SEN_EXECUTOR if sen else EXECUTOR_SYSTEM, registry, exec_tools,
                              max_steps=self.executor_steps, tracer=self.tracer)
-        reviewer = ToolAgent("reviewer", self.reviewer_llm, SEN_REVIEWER if sen else REVIEWER_SYSTEM, registry,
-                             ["inspect_state"] if sen else ["quality_report", "inspect_state", "marker_table"],
+        judgment = (not sen) and self.reviewer_mode == "judgment_llm"
+        reviewer = ToolAgent("reviewer", self.reviewer_llm,
+                             SEN_REVIEWER if sen else (JUDGMENT_REVIEWER if judgment else REVIEWER_SYSTEM), registry,
+                             ["inspect_state"] if (sen or judgment) else ["quality_report", "inspect_state", "marker_table"],
                              max_steps=6, tracer=self.tracer)
 
         # 2. Execute <-> review loop
@@ -197,11 +220,20 @@ class Orchestrator:
                            f"Executor summary: {res.final_text}\n"
                            f"Invariant violations so far: {json.dumps(ws.violations)}\n"
                            f"Evidence log (most recent last):\n{json.dumps(evidence[-25:], indent=1)}")
-            try:
-                review = extract_json(reviewer.run(review_task, ws).final_text)
-            except ValueError as e:
-                review = {"verdict": "revise", "criteria": [],
-                          "instructions": f"Reviewer output unparseable ({e}); re-check results."}
+            if not sen and self.reviewer_mode == "none":
+                review = {"verdict": "approve", "criteria": [], "instructions": "", "reviewer_mode": "none"}
+            elif not sen and self.reviewer_mode == "scorecard":
+                q = registry.call("quality_report", {}, ws) if ws.adata is not None else {
+                    "recommended_verdict": "revise", "blocking": ["no data loaded"], "advisory": []}
+                review = {"verdict": q["recommended_verdict"], "blocking": q.get("blocking", []),
+                          "advisory": q.get("advisory", []), "criteria": [], "reviewer_mode": "scorecard",
+                          "instructions": "; ".join(q.get("blocking", []))}
+            else:
+                try:
+                    review = extract_json(reviewer.run(review_task, ws).final_text)
+                except ValueError as e:
+                    review = {"verdict": "revise", "criteria": [],
+                              "instructions": f"Reviewer output unparseable ({e}); re-check results."}
             review["round"] = rnd
             reviews.append(review)
             self.tracer.log("orchestrator", "review", review=review)

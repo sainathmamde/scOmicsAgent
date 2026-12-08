@@ -13,6 +13,7 @@ Setups:
   qwen          all agents on Qwen3.8-27B via vLLM ($SCOMICSAGENT_BASE_URL); cost reported as $0
   qwen+opus     Qwen agents, Opus reviewer
   <setup>@best3 run 3 analyses, keep the one with the highest label-free reward (e.g. opus@best3)
+  <setup>~judgment / ~scorecard / ~none   reviewer ablations (LLM judgment only / scorecard, no LLM / no review)
 Outputs in benchmarks/results/<case>/: runs.csv, summary.csv, summary.md, one folder per run.
 """
 import argparse
@@ -30,7 +31,20 @@ SPEC = {"sonnet": "claude", "opus": "claude-opus", "haiku": "anthropic:claude-ha
 
 
 def setup(name: str):
-    """'sonnet', 'sonnet+opus', 'opus@best3' (best of 3 by label-free reward), 'opus@best5'."""
+    """'sonnet', 'sonnet+opus', 'opus@best3' (best of 3 by label-free reward), and reviewer
+    ablations 'opus~judgment' (LLM judgment only), 'opus~scorecard' (no LLM reviewer),
+    'opus~none' (no review)."""
+    if "~" in name:
+        base, _, mode = name.partition("~")
+        modes = {"judgment": "judgment_llm", "scorecard": "scorecard", "none": "none", "evidence": "evidence_llm"}
+        if mode not in modes:
+            raise SystemExit(f"Unknown reviewer mode '{mode}'; use {list(modes)}")
+        inner, models = setup(base)
+        def make(d, inner=inner):
+            o = inner(d)
+            o.reviewer_mode = modes[mode]
+            return o
+        return make, models
     base, _, sel = name.partition("@")
     if sel:
         if not sel.startswith("best") or not sel[4:].isdigit():

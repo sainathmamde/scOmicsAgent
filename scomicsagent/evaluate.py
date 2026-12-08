@@ -308,7 +308,7 @@ SETUP_MODELS = {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku
 
 def models_for_setup(name: str) -> dict:
     """'sonnet+opus' -> {'default': sonnet, 'reviewer': opus} (names as used by run_repeats.py)."""
-    name = name.split("@")[0]  # 'opus@best3' -> 'opus'
+    name = name.split("@")[0].split("~")[0]  # 'opus@best3', 'opus~scorecard' -> 'opus'
     main, _, rev = name.partition("+")
     m = {"default": SETUP_MODELS.get(main, main)}
     if rev:
