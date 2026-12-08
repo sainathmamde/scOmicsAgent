@@ -22,8 +22,9 @@ genes. Overlap with DE genes alone does NOT show this, because genuine canonical
 also top DE genes (that is what makes them markers); penalising overlap punished correct panels
 in testing. Circularity is about provenance: a gene picked only because it was DE, with no prior
 support as a marker of that type. That needs a reference marker database, so it is handled by
-`reference_support` when a reference is supplied (see knowledge.py), and by the trace-based
-`circular_panel` flag in failures.py.
+reference markers (knowledge.py): when a reference is supplied, marker support is judged against
+the reference markers for each label, and a large gap between own-panel and reference support is
+flagged. The trace-based `circular_panel` flag in failures.py reports provenance.
 
 Weights are fixed a priori (marker 0.5, stability 0.3, resolved 0.2; batch mixing takes 0.15
 from marker support when present) rather than tuned on accuracy.
@@ -80,7 +81,11 @@ def panel_independence(adata, panel: dict, top_n: int = 10) -> float:
 
 
 def compute_reward(adata, panel: dict | None, allowed: list | None = None, n_loaded: int | None = None,
-                   batch_key: str | None = None, n_boot: int = 5) -> dict:
+                   batch_key: str | None = None, n_boot: int = 5, reference=None) -> dict:
+    """reference: None, 'panglaodb', a GMT path or a {cell type: genes} dict. When given and it
+    covers at least half the cells, marker support is judged against the REFERENCE markers for
+    each label instead of the agent's own panel (which can be self-consistent but wrong)."""
+    from .knowledge import load_reference, reference_support
     from .tools import graph_mixing, marker_support
     out: dict = {"gates_failed": [], "flags": []}
     if "cell_type" not in adata.obs:
@@ -96,10 +101,19 @@ def compute_reward(adata, panel: dict | None, allowed: list | None = None, n_loa
         if out["retention"] < 0.5:
             out["gates_failed"].append(f"retention {out['retention']}")
     comp = {}
-    if "cell_type" in adata.obs and panel:
-        comp["marker_support"] = marker_support(adata, panel)["supported_frac"]
-    else:
-        comp["marker_support"] = 0.0
+    own = marker_support(adata, panel)["supported_frac"] if ("cell_type" in adata.obs and panel) else 0.0
+    comp["marker_support"] = own
+    ref = load_reference(reference)
+    if ref is not None and "cell_type" in adata.obs:
+        rs = reference_support(adata, ref)
+        out["reference"] = {"supported_frac": None if np.isnan(rs["supported_frac"]) else round(rs["supported_frac"], 3),
+                            "coverage": round(rs["coverage"], 3), "unmapped_labels": rs["unmapped_labels"]}
+        if rs["coverage"] >= 0.5 and not np.isnan(rs["supported_frac"]):
+            out["own_panel_support"] = round(own, 3)
+            comp["marker_support"] = rs["supported_frac"]
+            if own - rs["supported_frac"] > 0.3:
+                out["flags"].append("own panel supports labels the reference does not (possible circular "
+                                    "or swapped panel)")
     st = cluster_stability(adata, n_boot=n_boot)
     comp["stability"] = 0.0 if np.isnan(st) else max(0.0, st)
     ct = adata.obs["cell_type"].astype(str) if "cell_type" in adata.obs else None

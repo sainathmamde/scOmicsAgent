@@ -12,6 +12,7 @@ Setups:
   haiku         all agents on Claude Haiku 5.5
   qwen          all agents on Qwen3.8-27B via vLLM ($SCOMICSAGENT_BASE_URL); cost reported as $0
   qwen+opus     Qwen agents, Opus reviewer
+  <setup>@best3 run 3 analyses, keep the one with the highest label-free reward (e.g. opus@best3)
 Outputs in benchmarks/results/<case>/: runs.csv, summary.csv, summary.md, one folder per run.
 """
 import argparse
@@ -29,6 +30,14 @@ SPEC = {"sonnet": "claude", "opus": "claude-opus", "haiku": "anthropic:claude-ha
 
 
 def setup(name: str):
+    """'sonnet', 'sonnet+opus', 'opus@best3' (best of 3 by label-free reward), 'opus@best5'."""
+    base, _, sel = name.partition("@")
+    if sel:
+        if not sel.startswith("best") or not sel[4:].isdigit():
+            raise SystemExit(f"Unknown selection '{sel}'; use @best<N>, e.g. opus@best3")
+        inner, models = setup(base)
+        from scomicsagent.selection import BestOfN
+        return (lambda d: BestOfN(inner, d, n=int(sel[4:]), batch_key="donor_id", reference="panglaodb")), models
     main, _, rev = name.partition("+")
     if main not in SPEC or (rev and rev not in SPEC):
         raise SystemExit(f"Unknown setup '{name}'. Use names like sonnet, opus, haiku, qwen, sonnet+opus.")
