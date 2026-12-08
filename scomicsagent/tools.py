@@ -34,6 +34,7 @@ class Workspace:
     violations: list[dict] = field(default_factory=list)  # invariant failures, for the reviewer
     source_path: str = ""  # raw input, so later rounds can always find it
     allowed_labels: list = field(default_factory=list)  # label vocabulary for this task, if any
+    reference: Any = None  # reference markers: 'panglaodb', a GMT path or {cell type: genes}
     modality: str = "rna"
 
     def __post_init__(self):
@@ -956,6 +957,88 @@ def marker_table(ws: Workspace, marker_json: str, min_frac: float = 0.2, min_enr
         rows[cl] = row
     flagged = [c for c, r in rows.items() if "flag" in r]
     return {"clusters": rows, "flagged_clusters": flagged}
+
+
+@registry.register(
+    "Check whether rare clusters are real new cell states or something more mundane. For each "
+    "cluster (default: every cluster under max_frac of cells) it tests, in order: low quality "
+    "(high mito AND few genes), doublets (Scrublet score / predicted doublets, high counts), "
+    "donor-specific (most cells from one donor), and resemblance to a KNOWN normal cell type in a "
+    "reference marker database (PanglaoDB by default). Only clusters passing all four are "
+    "'candidate' new states. Use before claiming any rare population is novel or disease-specific.",
+    {"cluster_ids": "Clusters to check (default: all rare clusters)",
+     "max_frac": "Clusters smaller than this fraction of cells count as rare (default 0.02)",
+     "batch_key": "obs column with donor/sample identity (strongly recommended)",
+     "reference": "'panglaodb' (default), a GMT path, or empty to use the workspace reference"},
+    modality="rna", requires=["cluster"])
+def rare_cluster_check(ws: Workspace, cluster_ids: list | None = None, max_frac: float = 0.02,
+                       batch_key: str = "", reference: str = "") -> dict:
+    import anndata as ad_module
+    import scanpy as sc
+    from .knowledge import load_reference, normal_type_match
+    ad = ws.adata
+    lab = ad.obs["leiden"].astype(str)
+    sizes = lab.value_counts()
+    ids = [str(c) for c in cluster_ids] if cluster_ids else [c for c, n in sizes.items() if n / ad.n_obs < max_frac]
+    bad = [c for c in ids if c not in sizes.index]
+    if bad:
+        raise ToolError(f"Unknown clusters {bad}")
+    if not ids:
+        return {"clusters": {}, "note": f"no clusters under {max_frac:.0%} of cells"}
+    if batch_key and batch_key not in ad.obs:
+        raise ToolError(f"'{batch_key}' not in obs")
+    ref = load_reference(reference or ws.reference or "panglaodb")
+    if "doublet_score" not in ad.obs:
+        tmp = ad_module.AnnData(ad.layers["counts"].copy(),
+                                obs=ad.obs[[batch_key]] if batch_key else None)
+        tmp.obs_names = ad.obs_names
+        sc.pp.scrublet(tmp, batch_key=batch_key or None, random_state=0, verbose=False)
+        ad.obs["doublet_score"] = tmp.obs["doublet_score"].values
+        ad.obs["predicted_doublet"] = tmp.obs["predicted_doublet"].astype(bool).values
+
+    def d(col, m):
+        if col not in ad.obs:
+            return None
+        a, b = ad.obs[col].values[m].astype(float), ad.obs[col].values[~m].astype(float)
+        sdv = np.sqrt((a.var(ddof=1) + b.var(ddof=1)) / 2) if len(a) > 2 and len(b) > 2 else 0
+        return float((a.mean() - b.mean()) / sdv) if sdv > 0 else 0.0
+
+    out = {}
+    for c in ids:
+        m = (lab == c).values
+        r: dict[str, Any] = {"n_cells": int(m.sum()), "frac": _r(m.mean(), 4)}
+        mt, ng, tc = d("pct_counts_mt", m), d("n_genes_by_counts", m), d("total_counts", m)
+        r["qc_cohen_d"] = {"pct_counts_mt": _r(mt) if mt is not None else None,
+                           "n_genes": _r(ng) if ng is not None else None,
+                           "total_counts": _r(tc) if tc is not None else None}
+        dbl_frac = float(ad.obs["predicted_doublet"].values[m].mean())
+        dbl_z = d("doublet_score", m)
+        r["doublets"] = {"predicted_frac": _r(dbl_frac), "score_cohen_d": _r(dbl_z)}
+        if batch_key:
+            share = ad.obs[batch_key].astype(str)[m].value_counts(normalize=True)
+            overall = ad.obs[batch_key].astype(str).value_counts(normalize=True)
+            top = share.index[0]
+            r["donors"] = {"top": top, "share_in_cluster": _r(share.iloc[0]), "share_overall": _r(overall[top]),
+                           "n_donors_present": int((share > 0.02).sum())}
+        matches = normal_type_match(ad, m, ref) if ref else []
+        r["reference_matches"] = [f"{t} ({s:.0%} of markers)" for t, s in matches]
+        reasons = []
+        if mt is not None and ng is not None and mt > 0.8 and ng < -0.8:
+            verdict = "low_quality"; reasons.append("high mito fraction and few genes detected")
+        elif dbl_frac >= 0.5 or (dbl_z is not None and dbl_z >= 1.5 and (tc or 0) >= 0.8):
+            verdict = "doublets"; reasons.append("high doublet score / many predicted doublets")
+        elif batch_key and r["donors"]["share_in_cluster"] >= 0.8 and r["donors"]["share_overall"] <= 0.6:
+            verdict = "donor_specific"; reasons.append(f"{r['donors']['share_in_cluster']:.0%} of cells from {top}")
+        elif matches and matches[0][1] >= 0.3:
+            verdict = "known_normal_type"; reasons.append(f"matches reference type {matches[0][0]}")
+        else:
+            verdict = "candidate"; reasons.append("passes quality, doublet, donor and known-type checks")
+        r["verdict"], r["why"] = verdict, "; ".join(reasons)
+        out[c] = r
+    counts = pd.Series([v["verdict"] for v in out.values()]).value_counts().to_dict()
+    return {"clusters": out, "summary": counts,
+            "note": "'candidate' means not explained by artifacts or a known type in the reference; "
+                    "it still needs independent replication before any biological claim"}
 
 
 @registry.register(
