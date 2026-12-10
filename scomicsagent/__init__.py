@@ -33,5 +33,6 @@ from .llm import AnthropicLLM, LLMResponse, OpenAICompatLLM, ScriptedLLM, ToolCa
 from .orchestrator import Orchestrator, RunResult
 from .tools import ToolError, ToolRegistry, Workspace, registry
 from . import senescence  # noqa: F401  (registers sen_* tools)
+from . import annotation  # noqa: F401  (registers extra annotation tools)
 
 __version__ = "0.1.0"

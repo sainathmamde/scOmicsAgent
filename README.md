@@ -106,6 +106,21 @@ The thresholds are calibrated against runs with known accuracy: `benchmarks/cali
 
 Marker-supported cell share tracks accuracy closely (Spearman ρ = +0.88). The Unresolved share (ρ = −0.63) and cluster count (ρ = −0.52) track it less well. Caveats: the threshold was chosen on these same runs, so new runs are the real test. And marker support can't detect clusters that mix types in a way that differs from the published annotation (one PBMC run had 100% marker support at 86% accuracy).
 
+## Annotation from several lines of evidence
+
+The executor can check its labels against independent sources before committing them. None of these tools overwrites `cell_type`; each writes its own column.
+
+| Tool | Evidence | Needs |
+|---|---|---|
+| `annotate` | the agent's own marker panel, z-scored per gene across clusters | a panel for this tissue |
+| `reference_marker_scores` | each cluster's top 200 markers tested for overlap with every PanglaoDB cell type (hypergeometric) | nothing (PanglaoDB is fetched on first use) |
+| `transfer_labels` | kNN vote on a labeled reference dataset's PCA | a labeled .h5ad from an independent study |
+| `celltypist_annotate` | CellTypist pretrained models | `pip install "scomicsagent[celltypist]"`, model download |
+| `compare_annotations` | per-cluster agree / compatible / disagree across all the above | two or more sources |
+| `label_clusters` | commits final labels per cluster, with markers so `quality_report` and the reward can check them | |
+
+Unprompted on PBMC3k (no tissue hint), `reference_marker_scores` ranks the right PanglaoDB type first for 7 of 9 clusters. `transfer_labels` from one half of PBMC3k to the other half gets 94% of cells right. `transfer_labels` refuses the dataset being analyzed as its own reference.
+
 ## Follows sc-best-practices
 
 The tools follow the [single-cell best-practices book](https://www.sc-best-practices.org/) (Heumos et al.):
@@ -243,6 +258,7 @@ scomicsagent/
   orchestrator.py  Planner / Executor / Reviewer / Writer workflow
   reward.py        Ground-truth-free reward (marker support, cluster stability, resolved share, batch mixing)
   failures.py      Failure taxonomy: detects known failure classes from run traces
+  annotation.py    extra annotation tools: database enrichment, label transfer, CellTypist, consensus
   mcp_server.py    MCP server exposing the tools
   senescence.py    Optional SenLearner workflow (see the end of this page)
 benchmarks/        Cases, baselines, repeats, calibration, failure taxonomy, reward study, regression suite

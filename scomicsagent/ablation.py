@@ -1,14 +1,16 @@
 """A plausibility gate in the style of recent verification-gated agents, for ablations.
 
-scAI Scientist (Ravideshik & Kellis, bioRxiv 2026) gates hypotheses on literature novelty,
-cluster rarity, LLM-reported novelty/confidence, keyword specificity and falsifiability, with
-convergence at V >= 0.75. None of those components looks at whether the cluster is an artifact.
-For a data-only comparison we keep the two components computable from expression:
+Reference: Ravideshik & Kellis, "scAI Scientist", bioRxiv 2026, doi:10.64898/2026.12.03.770868.
+Their gate scores hypotheses on literature novelty, cluster rarity, LLM-reported novelty and
+confidence, keyword specificity and falsifiability, with convergence at V >= 0.75.
+
+This is OUR reimplementation from the method description, not the authors' code, and keeps only
+the two components computable from expression data:
   rarity       1 - (cluster fraction / max_frac), clipped to [0, 1]   (rarer = higher)
   specificity  how distinct the cluster's program is: mean log2 fold change of its top 20
                DE genes, scaled so 4 or more maps to 1
-and gate at the same 0.75. The literature and LLM self-report components can only push this
-score up for a confidently written story; they carry no information about artifacts either.
+and gate at the same 0.75. The literature and LLM self-report components are left out because
+they cannot be computed from the data alone. If the authors release code, rerun with theirs.
 """
 from __future__ import annotations
 

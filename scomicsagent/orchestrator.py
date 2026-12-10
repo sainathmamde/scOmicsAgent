@@ -41,8 +41,12 @@ rather than fixed thresholds; detect_doublets per sample before normalize_hvg; n
 deviance gene selection; cluster_scan to compare resolutions before choosing one; pick QC thresholds from the qc_summary quantiles rather than defaults. Annotation labels whole
 clusters, so a cluster that mixes two cell types mislabels the minority completely: prefer more,
 purer clusters over matching the number of expected cell types, and use refine_clusters on any
-cluster whose annotation is low-confidence or whose markers suggest two types. Several clusters
-may share one label; if load_data reports
+cluster whose annotation is low-confidence or whose markers suggest two types. Annotate from more
+than one line of evidence: reference_marker_scores gives unbiased database candidates per cluster;
+transfer_labels (if a labeled reference dataset is given) and celltypist_annotate (immune/blood
+models) give independent calls; compare_annotations shows where sources disagree. Inspect those
+clusters with marker_table, then commit labels with annotate (marker panel) or label_clusters.
+Several clusters may share one label; if load_data reports
 possible_batch_columns (donor, sample, batch), run integrate after embed and before cluster, and re-cluster at a
 different resolution if clusters look over- or under-split. If a tool returns an error,
 read it and fix the call. When finished, reply with a short summary of what you did and

@@ -29,6 +29,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+celltypist = ["celltypist"]
 senescence = ["senlearner @ git+https://github.com/sainathmamde/SenLearner.git"]
 
 [project.scripts]
