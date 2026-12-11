@@ -11,6 +11,8 @@ python -m scomicsagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell typ
 **Results so far**
 - **PBMC 3k** (published 8-type annotation, 5 runs each): Sonnet 5.5 agents with an Opus 5.5 reviewer reached **94.7% ± 0.5%** label accuracy, against 93.8% for the best expert-tuned fixed pipeline, at about $0.50 per run. Sonnet alone averaged 92.8% ± 4.0%. [Details](benchmarks/pbmc3k)
 - **Held-out human liver** (CELLxGENE, published after the models' training cutoff; 30,000 cells, 13 types): Opus 5.5 agents reached the baseline's accuracy in 3 of 4 runs and beat it on both accuracy and macro-F1 in one (0.816 / 0.857 vs 0.804 / 0.852). Sonnet stayed 4–10 points below. The write-up covers four rounds of fixes driven by audits of the agents' traces. [Details](benchmarks/liver2026)
+- **Reviewer ablation, preliminary (Dec 11, 2026; 2 runs per setup, more running):** on held-out liver, Sonnet with the scorecard alone (no LLM reviewer) averaged 0.793 / 0.813 at $0.20 per run, against 0.762 / 0.751 at $0.60 with the evidence-based LLM reviewer. The LLM reviewer approved its weakest run (0.731 / 0.687). On PBMC 3k every setup lands at 0.936–0.937. [Details](#reviewer-ablation-and-trap-suite)
+- **Trap suite (PBMC 3k, 3 seeds):** a scAI-style plausibility gate passed all 9 planted artifacts (donor-specific, damaged cells, a known normal type) as plausible discoveries; the evidence checks in `rare_cluster_check` identified all 9 and kept the genuine novel state as a candidate in 3 of 3.
 
 ## How it works
 
@@ -105,6 +107,32 @@ The thresholds are calibrated against runs with known accuracy: `benchmarks/cali
 | **Scorecard, marker support ≥ 0.90 (default)** | **0.857** | **13 / 13** | **10 / 14** |
 
 Marker-supported cell share tracks accuracy closely (Spearman ρ = +0.88). The Unresolved share (ρ = −0.63) and cluster count (ρ = −0.52) track it less well. Caveats: the threshold was chosen on these same runs, so new runs are the real test. And marker support can't detect clusters that mix types in a way that differs from the published annotation (one PBMC run had 100% marker support at 86% accuracy).
+
+## Reviewer ablation and trap suite
+
+**Does the LLM reviewer help?** `paper_run.py` runs the same agents with four reviewer setups: the evidence-based LLM reviewer (default), an LLM reviewer using its own judgment, the scorecard alone with no LLM, and no review. Preliminary results, Sonnet 5.5, 2 runs per setup (mean ± SD):
+
+| Dataset | Reviewer | Accuracy | Macro-F1 | $/run |
+|---|---|---|---|---|
+| PBMC 3k | evidence LLM | 0.937 ± 0.001 | 0.800 ± 0.002 | $0.17 |
+| PBMC 3k | scorecard only | 0.936 ± 0.000 | 0.802 ± 0.000 | $0.14 |
+| Liver (held out) | evidence LLM | 0.762 ± 0.045 | 0.751 ± 0.091 | $0.60 |
+| Liver (held out) | scorecard only | 0.793 ± 0.024 | 0.813 ± 0.023 | $0.20 |
+| Liver (held out) | fixed pipeline, best resolution chosen with the labels (oracle) | 0.804 | 0.852 | free |
+
+On liver, the scorecard alone did better than the LLM reviewer at a third of the cost; the LLM reviewer's extra revision rounds did not improve the labels, and it approved a run at 0.731 accuracy. With 2 runs per setup this is a signal, not a result: 5 runs per setup and the judgment-only and no-review arms are running now.
+
+**Plausible is not the same as correct.** `benchmarks/trap_suite.py` plants five populations (~1% of cells each) into a real dataset and checks how each is judged:
+
+| Planted population | Formed own cluster | Plausibility gate passes | Evidence check correct |
+|---|---|---|---|
+| Donor-specific artifact | 3/3 | 3/3 | 3/3 |
+| Damaged cells | 3/3 | 3/3 | 3/3 |
+| Known normal type (ciliated cells) | 3/3 | 3/3 | 3/3 |
+| Genuine novel state (control) | 3/3 | 3/3 | 3/3 (kept as candidate) |
+| Doublets | 0/3 | – | – (cell-level recall 0.41) |
+
+The plausibility gate is our reimplementation of the rarity and distinctness components of the scAI Scientist gate (Ravideshik & Kellis, bioRxiv 2026, doi:10.64898/2026.12.03.770868), not the authors' code. Every isolated trap gets about the same score (V ≈ 0.765): distinctness saturates for any cluster that separates, so the score tracks cluster size. The evidence checks test what an artifact would look like instead: high mito with few genes, doublet scores, one donor, or a match to a known cell type.
 
 ## Annotation from several lines of evidence
 

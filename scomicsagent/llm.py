@@ -8,12 +8,16 @@ without network access or API cost.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+# one 'HTTP Request: POST ...' line per API call is noise in benchmark logs
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 @dataclass
