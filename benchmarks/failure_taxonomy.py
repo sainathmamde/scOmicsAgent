@@ -22,6 +22,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--case", action="append", required=True)
     ap.add_argument("--results", default="benchmarks/results")
+    ap.add_argument("--by", choices=["auto", "round", "setup"], default="auto",
+                    help="columns of the table: fix rounds, or setups (e.g. reviewer ablation); auto picks setup "
+                         "when every run is from one round")
     a = ap.parse_args()
 
     rows = []
@@ -45,7 +48,8 @@ def main():
     out = Path(a.results)
     df.to_csv(out / "failure_taxonomy.csv", index=False)
 
-    groups = df.groupby(["case", "round"])
+    by = a.by if a.by != "auto" else ("setup" if df["round"].nunique() == 1 else "round")
+    groups = df.groupby(["case", by], sort=False)
     lines = ["| Failure class | " + " | ".join(f"{c} {r} (n={len(g)})" for (c, r), g in groups) + " | Fix |",
              "|---|" + "---|" * len(groups) + "---|"]
     for fc in TAXONOMY:
@@ -57,6 +61,11 @@ def main():
     md = "\n".join(lines) + "\n"
     (out / "failure_taxonomy.md").write_text(md)
     print(md)
+    if by == "setup":
+        summ = df.groupby(["case", "setup"], sort=False).agg(
+            runs=("accuracy", "size"), accuracy=("accuracy", "mean"),
+            failures_per_run=("setup", lambda x: df.loc[x.index, keys].sum(axis=1).mean()))
+        print(summ.round(3).to_string() + "\n")
     print("Mean accuracy with vs without each failure (all runs):")
     for k in keys:
         if df[k].any() and (~df[k]).any():

@@ -11,7 +11,7 @@ python -m scomicsagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell typ
 **Results so far**
 - **PBMC 3k** (published 8-type annotation, 5 runs each): Sonnet 5.5 agents with an Opus 5.5 reviewer reached **94.7% ± 0.5%** label accuracy, against 93.8% for the best expert-tuned fixed pipeline, at about $0.50 per run. Sonnet alone averaged 92.8% ± 4.0%. [Details](benchmarks/pbmc3k)
 - **Held-out human liver** (CELLxGENE, published after the models' training cutoff; 30,000 cells, 13 types): Opus 5.5 agents reached the baseline's accuracy in 3 of 4 runs and beat it on both accuracy and macro-F1 in one (0.816 / 0.857 vs 0.804 / 0.852). Sonnet stayed 4–10 points below. The write-up covers four rounds of fixes driven by audits of the agents' traces. [Details](benchmarks/liver2026)
-- **Reviewer ablation, preliminary (Dec 11, 2026; 2 runs per setup, more running; agent version tag `benchmark-v1`):** on held-out liver, Sonnet with the scorecard alone (no LLM reviewer) averaged 0.793 / 0.813 at $0.20 per run, against 0.762 / 0.751 at $0.60 with the evidence-based LLM reviewer. The LLM reviewer approved its weakest run (0.731 / 0.687). On PBMC 3k every setup lands at 0.936–0.937. [Details](#reviewer-ablation-and-trap-suite)
+- **Reviewer ablation (Sonnet 5.5, 4–5 runs per setup, agent version `benchmark-v1`):** on held-out liver, an LLM reviewer made labels worse, not better. With no review the agent averaged 0.790 accuracy / 0.815 macro-F1 at $0.24 per run; the scorecard alone gave 0.791 / 0.802 at $0.21; the evidence-based LLM reviewer 0.777 / 0.775 at $0.60; and an LLM reviewer using its own judgment 0.763 / 0.717 at $0.91, never approving a run. On PBMC 3k all setups reach 0.934–0.937 accuracy. [Details](#reviewer-ablation-and-trap-suite)
 - **Trap suite (PBMC 3k, 3 seeds):** a scAI-style plausibility gate passed all 9 planted artifacts (donor-specific, damaged cells, a known normal type) as plausible discoveries; the evidence checks in `rare_cluster_check` identified all 9 and kept the genuine novel state as a candidate in 3 of 3.
 
 ## How it works
@@ -110,17 +110,23 @@ Marker-supported cell share tracks accuracy closely (Spearman ρ = +0.88). The U
 
 ## Reviewer ablation and trap suite
 
-**Does the LLM reviewer help?** `paper_run.py` runs the same agents with four reviewer setups: the evidence-based LLM reviewer (default), an LLM reviewer using its own judgment, the scorecard alone with no LLM, and no review. Preliminary results, Sonnet 5.5, 2 runs per setup (mean ± SD):
+**Does the LLM reviewer help?** `paper_run.py` runs the same agent with four reviewer setups: the evidence-based LLM reviewer (default), an LLM reviewer using its own judgment, the scorecard alone with no LLM, and no review. Sonnet 5.5, mean ± SD over 4–5 runs; total cost of all 38 runs about $14:
 
-| Dataset | Reviewer | Accuracy | Macro-F1 | $/run |
-|---|---|---|---|---|
-| PBMC 3k | evidence LLM | 0.937 ± 0.001 | 0.800 ± 0.002 | $0.17 |
-| PBMC 3k | scorecard only | 0.936 ± 0.000 | 0.802 ± 0.000 | $0.14 |
-| Liver (held out) | evidence LLM | 0.762 ± 0.045 | 0.751 ± 0.091 | $0.60 |
-| Liver (held out) | scorecard only | 0.793 ± 0.024 | 0.813 ± 0.023 | $0.20 |
-| Liver (held out) | fixed pipeline, best resolution chosen with the labels (oracle) | 0.804 | 0.852 | free |
+| Dataset | Reviewer | n | Accuracy | Macro-F1 | Approved | $/run |
+|---|---|---|---|---|---|---|
+| Liver (held out) | none | 4 | 0.790 ± 0.017 | **0.815 ± 0.011** | 100% | $0.24 |
+| Liver (held out) | scorecard only | 4 | **0.791 ± 0.015** | 0.802 ± 0.026 | 100% | $0.21 |
+| Liver (held out) | evidence LLM | 5 | 0.777 ± 0.028 | 0.775 ± 0.053 | 100% | $0.60 |
+| Liver (held out) | judgment LLM | 5 | 0.763 ± 0.020 | 0.717 ± 0.065 | 0% | $0.91 |
+| Liver (held out) | fixed pipeline, resolution chosen with the labels (oracle) | 1 | 0.804 | 0.852 | – | free |
+| PBMC 3k | none | 5 | 0.934 ± 0.003 | 0.798 ± 0.005 | 100% | $0.13 |
+| PBMC 3k | scorecard only | 5 | 0.935 ± 0.003 | 0.836 ± 0.048 | 100% | $0.16 |
+| PBMC 3k | evidence LLM | 5 | 0.937 ± 0.001 | 0.800 ± 0.001 | 100% | $0.18 |
+| PBMC 3k | judgment LLM | 5 | 0.936 ± 0.003 | 0.840 ± 0.056 | 40% | $0.52 |
+| PBMC 3k | CellTypist Immune_All_Low (labels mapped to PBMC 3k names) | 1 | 0.936 | 0.797 | – | free |
+| PBMC 3k | fixed pipeline (oracle) | 1 | 0.939 | 0.914 | – | free |
 
-On liver, the scorecard alone did better than the LLM reviewer at a third of the cost; the LLM reviewer's extra revision rounds did not improve the labels, and it approved a run at 0.731 accuracy. With 2 runs per setup this is a signal, not a result: 5 runs per setup and the judgment-only and no-review arms are running now.
+On data the models have not seen, LLM review lowered macro-F1 by 4 points (evidence-based) to 10 points (own judgment) relative to no review, at 2.5–4× the cost; the judgment reviewer never approved a liver run and rejected 3 of 5 equally accurate PBMC runs. Checks that need no LLM (the scorecard) matched no review on accuracy while still giving a pass/fail signal, which the [reviewer calibration](#how-the-reviewer-decides) showed separates good runs from bad. On PBMC 3k, the agent matches CellTypist once CellTypist's finer labels are mapped to the published ones. Runs are small (n = 4–5 per setup) and from one held-out dataset, so the effect sizes are estimates.
 
 **Plausible is not the same as correct.** `benchmarks/trap_suite.py` plants five populations (~1% of cells each) into a real dataset and checks how each is judged:
 
