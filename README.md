@@ -11,7 +11,7 @@ python -m scomicsagent run pbmc3k.h5ad --goal "QC, cluster and annotate cell typ
 **Results so far**
 - **PBMC 3k** (published 8-type annotation, 5 runs each): Sonnet 5.5 agents with an Opus 5.5 reviewer reached **94.7% ± 0.5%** label accuracy, against 93.8% for the best expert-tuned fixed pipeline, at about $0.50 per run. Sonnet alone averaged 92.8% ± 4.0%. [Details](benchmarks/pbmc3k)
 - **Held-out human liver** (CELLxGENE, published after the models' training cutoff; 30,000 cells, 13 types): Opus 5.5 agents reached the baseline's accuracy in 3 of 4 runs and beat it on both accuracy and macro-F1 in one (0.816 / 0.857 vs 0.804 / 0.852). Sonnet stayed 4–10 points below. The write-up covers four rounds of fixes driven by audits of the agents' traces. [Details](benchmarks/liver2026)
-- **Reviewer ablation, preliminary (Dec 11, 2026; 2 runs per setup, more running):** on held-out liver, Sonnet with the scorecard alone (no LLM reviewer) averaged 0.793 / 0.813 at $0.20 per run, against 0.762 / 0.751 at $0.60 with the evidence-based LLM reviewer. The LLM reviewer approved its weakest run (0.731 / 0.687). On PBMC 3k every setup lands at 0.936–0.937. [Details](#reviewer-ablation-and-trap-suite)
+- **Reviewer ablation, preliminary (Dec 11, 2026; 2 runs per setup, more running; agent version tag `benchmark-v1`):** on held-out liver, Sonnet with the scorecard alone (no LLM reviewer) averaged 0.793 / 0.813 at $0.20 per run, against 0.762 / 0.751 at $0.60 with the evidence-based LLM reviewer. The LLM reviewer approved its weakest run (0.731 / 0.687). On PBMC 3k every setup lands at 0.936–0.937. [Details](#reviewer-ablation-and-trap-suite)
 - **Trap suite (PBMC 3k, 3 seeds):** a scAI-style plausibility gate passed all 9 planted artifacts (donor-specific, damaged cells, a known normal type) as plausible discoveries; the evidence checks in `rare_cluster_check` identified all 9 and kept the genuine novel state as a candidate in 3 of 3.
 
 ## How it works
@@ -130,7 +130,7 @@ On liver, the scorecard alone did better than the LLM reviewer at a third of the
 | Damaged cells | 3/3 | 3/3 | 3/3 |
 | Known normal type (ciliated cells) | 3/3 | 3/3 | 3/3 |
 | Genuine novel state (control) | 3/3 | 3/3 | 3/3 (kept as candidate) |
-| Doublets | 0/3 | – | – (cell-level recall 0.41) |
+| Doublets | 0/3 | – | – (cell-level recall 0.38 at the 10x rate) |
 
 The plausibility gate is our reimplementation of the rarity and distinctness components of the scAI Scientist gate (Ravideshik & Kellis, bioRxiv 2026, doi:10.64898/2026.12.03.770868), not the authors' code. Every isolated trap gets about the same score (V ≈ 0.765): distinctness saturates for any cluster that separates, so the score tracks cluster size. The evidence checks test what an artifact would look like instead: high mito with few genes, doublet scores, one donor, or a match to a known cell type.
 
@@ -148,6 +148,34 @@ The executor can check its labels against independent sources before committing 
 | `label_clusters` | commits final labels per cluster, with markers so `quality_report` and the reward can check them | |
 
 Unprompted on PBMC3k (no tissue hint), `reference_marker_scores` ranks the right PanglaoDB type first for 7 of 9 clusters. `transfer_labels` from one half of PBMC3k to the other half gets 94% of cells right. `transfer_labels` refuses the dataset being analyzed as its own reference.
+
+## Doublets, and cleaning your own data
+
+`detect_doublets` runs per sample with one of three methods:
+
+- `doubletfinder`: our Python reimplementation of DoubletFinder (McGinnis, Murrow & Gartner, Cell Systems 2019), from the published method, not the authors' R code. It simulates artificial doublets, measures each cell's share of artificial neighbors (pANN), and picks the neighborhood size per sample by BCmvn.
+- `scrublet`: Scrublet via Scanpy.
+- `consensus` (default): averages the two methods' ranks.
+
+Every method calls the top expected-rate share of each sample (10x rule, ~0.8% per 1,000 cells, minus homotypic doublets once clusters exist), because Scrublet's automatic threshold called only 3–4 of 2,743 PBMC cells in our tests. `remove_doublets` drops them and forces normalization and clustering to rerun.
+
+**Benchmark** (`benchmarks/doublet_bench.py`): 105 doublets planted into PBMC 3k by summing two cells of different published types, 3 seeds:
+
+| Method | AUC | Recall, calling as many as planted |
+|---|---|---|
+| Scrublet | 0.929 ± 0.014 | 0.473 ± 0.080 |
+| DoubletFinder (reimplementation) | 0.968 ± 0.002 | 0.502 ± 0.114 |
+| **Consensus** | **0.971 ± 0.010** | **0.724 ± 0.033** |
+
+The two methods catch different doublets, so the consensus recovers far more. PBMC 3k already contains real doublets that are not labeled, so these numbers understate precision.
+
+**For your own data (no LLM, no API key):**
+
+```bash
+python -m scomicsagent clean-doublets my_data.h5ad --batch-key sample
+```
+
+It writes `my_data_doublets_removed.h5ad` (raw counts, doublets removed), `my_data_doublets_flagged.h5ad` (every cell, with scores and a `qc_pass` column), a per-sample `doublet_report.md`, and UMAPs of the scores. Low-quality cells are excluded from detection, as DoubletFinder recommends, but kept in the output unless you add `--drop-low-quality`. Use `--no-qc` if the data are already filtered and `--doublet-rate` if you know your loading rate.
 
 ## Follows sc-best-practices
 
@@ -296,6 +324,7 @@ scomicsagent/
   orchestrator.py  Planner / Executor / Reviewer / Writer workflow
   reward.py        Ground-truth-free reward (marker support, cluster stability, resolved share, batch mixing)
   failures.py      Failure taxonomy: detects known failure classes from run traces
+  doublets.py      DoubletFinder reimplementation and doublet helpers
   annotation.py    extra annotation tools: database enrichment, label transfer, CellTypist, consensus
   mcp_server.py    MCP server exposing the tools
   senescence.py    Optional SenLearner workflow (see the end of this page)

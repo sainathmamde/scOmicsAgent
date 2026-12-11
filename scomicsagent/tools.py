@@ -556,36 +556,135 @@ def qc_filter_mad(ws: Workspace, n_mads: float = 5.0, mt_mads: float = 3.0, mt_m
     return out
 
 
-@registry.register(
-    "Detect doublets with Scrublet on raw counts, per sample when batch_key is given (doublets only "
-    "form within a capture). Adds obs 'doublet_score' and 'predicted_doublet'. By default doublets are "
-    "flagged, not removed, so you can check where they fall; set remove=true to drop them. Run after "
-    "QC filtering and before normalize_hvg.",
-    {"batch_key": "obs column identifying samples/captures (strongly recommended if present)",
-     "remove": "Drop predicted doublets now (default false)"},
-    modality="rna", requires=["filter_cells"])
-def detect_doublets(ws: Workspace, batch_key: str = "", remove: bool = False) -> dict:
+def doublet_calls(ad, batch_key: str = "", method: str = "consensus", doublet_rate: float = 0) -> dict:
+    """Score and call doublets per sample on raw counts; returns arrays and per-sample info."""
+    import os
     import anndata as ad_module
     import scanpy as sc
+    from scipy.stats import rankdata
+    from .doublets import call_top, doubletfinder_scores, expected_doublet_rate, homotypic_fraction
+    sc.settings.n_jobs = min(max(sc.settings.n_jobs, 1), os.cpu_count() or 1)
+    counts = sp_csr(ad.layers["counts"] if "counts" in ad.layers else ad.X)
+    groups = ad.obs[batch_key].astype(str).values if batch_key else np.array(["all"] * ad.n_obs)
+    score = np.zeros(ad.n_obs)
+    s_scr = np.full(ad.n_obs, np.nan)
+    s_df = np.full(ad.n_obs, np.nan)
+    pred = np.zeros(ad.n_obs, dtype=bool)
+    per = {}
+    for g in pd.unique(groups):
+        idx = np.where(groups == g)[0]
+        n = len(idx)
+        if n < 50:
+            per[str(g)] = {"n_cells": n, "skipped": "fewer than 50 cells"}
+            continue
+        parts = []
+        info = {"n_cells": n}
+        if method in ("consensus", "scrublet"):
+            tmp = ad_module.AnnData(counts[idx].copy())
+            sc.pp.scrublet(tmp, random_state=0, verbose=False)
+            s_scr[idx] = tmp.obs["doublet_score"].values
+            parts.append(s_scr[idx])
+        if method in ("consensus", "doubletfinder"):
+            r = doubletfinder_scores(counts[idx])
+            s_df[idx] = r["pANN"]
+            info["doubletfinder_pK"] = r["pK"]
+            parts.append(s_df[idx])
+        sc_g = parts[0] if len(parts) == 1 else np.mean([rankdata(p) / n for p in parts], axis=0)
+        rate = doublet_rate or expected_doublet_rate(n)
+        homo = homotypic_fraction(ad.obs["leiden"].values[idx]) if "leiden" in ad.obs else 0.0
+        n_call = int(round(rate * n * (1 - homo)))
+        pred[idx] = call_top(sc_g, n_call)
+        score[idx] = rankdata(sc_g) / n if method == "consensus" else sc_g
+        info |= {"expected_rate": _r(rate), "homotypic_share": _r(homo), "called": int(pred[idx].sum())}
+        per[str(g)] = info
+    return {"score": score, "scrublet": s_scr, "pANN": s_df, "pred": pred, "per": per}
+
+
+@registry.register(
+    "Detect doublets on raw counts, per sample when batch_key is given (doublets only form within a "
+    "capture). method: 'consensus' (default; averages the ranks of DoubletFinder and Scrublet, which "
+    "catch different doublets), 'doubletfinder' (artificial-neighbor fraction, McGinnis et al. 2019, "
+    "our Python reimplementation) or 'scrublet'. In each sample the top expected-rate share of cells "
+    "is called (10x rule: ~0.8% per 1,000 cells, minus homotypic doublets when clusters exist), because "
+    "Scrublet's automatic threshold often calls almost nothing. Adds obs 'doublet_score' (0-1) and "
+    "'predicted_doublet'. Flags only; remove with remove_doublets. Run after QC, before normalize_hvg.",
+    {"batch_key": "obs column identifying samples/captures (strongly recommended if present)",
+     "method": "'consensus' (default), 'doubletfinder' or 'scrublet'",
+     "doublet_rate": "Expected doublet fraction per sample; 0 = 10x rule from the cell count",
+     "remove": "Drop predicted doublets now (default false; or call remove_doublets later)"},
+    modality="rna", requires=["filter_cells"])
+def detect_doublets(ws: Workspace, batch_key: str = "", method: str = "consensus", doublet_rate: float = 0,
+                    remove: bool = False) -> dict:
     ad = ws.adata
+    method = method.lower()
+    if method not in ("consensus", "doubletfinder", "scrublet"):
+        raise ToolError("method must be 'consensus', 'doubletfinder' or 'scrublet'")
     if "normalize_hvg" in ws.history:
-        raise ToolError("Run detect_doublets before normalize_hvg (it needs raw counts).")
+        raise ToolError("Run detect_doublets before normalize_hvg (it needs raw counts and should run "
+                        "before cells are normalized together).")
     if batch_key and batch_key not in ad.obs:
         raise ToolError(f"'{batch_key}' not in obs")
-    tmp = ad_module.AnnData(ad.layers["counts"].copy(), obs=ad.obs[[batch_key]] if batch_key else None)
-    tmp.obs_names = ad.obs_names
-    sc.pp.scrublet(tmp, batch_key=batch_key or None, random_state=0, verbose=False)
-    ad.obs["doublet_score"] = tmp.obs["doublet_score"].values
-    ad.obs["predicted_doublet"] = tmp.obs["predicted_doublet"].astype(bool).values
-    n_dbl = int(ad.obs["predicted_doublet"].sum())
-    out = {"n_doublets": n_dbl, "doublet_rate": _r(n_dbl / ad.n_obs)}
+    c = doublet_calls(ad, batch_key, method, doublet_rate)
+    score, s_scr, s_df, pred, per = c["score"], c["scrublet"], c["pANN"], c["pred"], c["per"]
+    ad.obs["doublet_score"] = score
+    ad.obs["predicted_doublet"] = pred
+    if method in ("consensus", "scrublet"):
+        ad.obs["doublet_score_scrublet"] = s_scr
+    if method in ("consensus", "doubletfinder"):
+        ad.obs["doublet_pANN"] = s_df
+    n_dbl = int(pred.sum())
+    out = {"method": method, "n_doublets": n_dbl, "doublet_rate": _r(n_dbl / ad.n_obs)}
     if batch_key:
         out["rate_per_batch"] = {str(k): _r(v) for k, v in
                                  ad.obs.groupby(batch_key, observed=True)["predicted_doublet"].mean().items()}
+        out["per_sample"] = per
+    elif per:
+        out |= {k: v for k, v in next(iter(per.values())).items() if k != "n_cells"}
     if remove:
-        ws.adata = ad[~ad.obs["predicted_doublet"].values].copy()
-        out["removed"] = n_dbl
+        out["removed"] = _drop_doublets(ws)
     return out
+
+
+def sp_csr(X):
+    import scipy.sparse as sp
+    return sp.csr_matrix(X)
+
+
+def _drop_doublets(ws: Workspace, clusters: list | None = None) -> int:
+    """Remove predicted doublets (and whole clusters if given). Anything computed after QC is
+    recomputed: steps from normalize_hvg on are cleared from the history."""
+    ad = ws.adata
+    drop = ad.obs["predicted_doublet"].values.astype(bool) if "predicted_doublet" in ad.obs else np.zeros(ad.n_obs, bool)
+    if clusters:
+        drop |= ad.obs["leiden"].astype(str).isin([str(c) for c in clusters]).values
+    n = int(drop.sum())
+    if n:
+        ws.adata = ad[~drop].copy()
+        later = {"normalize_hvg", "embed", "integrate", "cluster", "refine_clusters", "annotate", "label_clusters",
+                 "find_markers", "marker_table", "cluster_scan", "rare_cluster_check", "reference_marker_scores",
+                 "transfer_labels", "celltypist_annotate", "compare_annotations", "plot_umap"}
+        if later & set(ws.history):
+            ws.history = [h for h in ws.history if h not in later]
+            if "counts" in ws.adata.layers:
+                ws.adata.X = ws.adata.layers["counts"].copy()
+            for k in ("leiden", "cell_type"):
+                if k in ws.adata.obs:
+                    del ws.adata.obs[k]
+    return n
+
+
+@registry.register(
+    "Remove predicted doublets (from detect_doublets) and, optionally, whole clusters judged to be "
+    "doublets (e.g. by rare_cluster_check). If normalization or clustering already ran, they are "
+    "cleared and must be rerun on the cleaned cells.",
+    {"clusters": "Cluster ids to drop entirely (optional)"},
+    modality="rna", requires=["detect_doublets"])
+def remove_doublets(ws: Workspace, clusters: list | None = None) -> dict:
+    before = ws.adata.n_obs
+    n = _drop_doublets(ws, clusters)
+    return {"removed": n, "cells_before": before, "cells_after": ws.adata.n_obs,
+            "must_rerun": [] if "normalize_hvg" in ws.history else
+            ["normalize_hvg", "embed", "cluster"] if n else []}
 
 
 def deviance_scores(counts, batches: np.ndarray | None = None) -> np.ndarray:
@@ -989,12 +1088,9 @@ def rare_cluster_check(ws: Workspace, cluster_ids: list | None = None, max_frac:
         raise ToolError(f"'{batch_key}' not in obs")
     ref = load_reference(reference or ws.reference or "panglaodb")
     if "doublet_score" not in ad.obs:
-        tmp = ad_module.AnnData(ad.layers["counts"].copy(),
-                                obs=ad.obs[[batch_key]] if batch_key else None)
-        tmp.obs_names = ad.obs_names
-        sc.pp.scrublet(tmp, batch_key=batch_key or None, random_state=0, verbose=False)
-        ad.obs["doublet_score"] = tmp.obs["doublet_score"].values
-        ad.obs["predicted_doublet"] = tmp.obs["predicted_doublet"].astype(bool).values
+        c = doublet_calls(ad, batch_key if batch_key in ad.obs else "", "consensus")
+        ad.obs["doublet_score"] = c["score"]
+        ad.obs["predicted_doublet"] = c["pred"]
 
     def d(col, m):
         if col not in ad.obs:
