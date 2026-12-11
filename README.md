@@ -231,6 +231,16 @@ df = run_benchmark(cases, lambda d: Orchestrator(AnthropicLLM(), d), "bench/")
 
 Each case is scored on cell retention, ARI/NMI of the clusters against the published labels, label accuracy, macro-F1 and per-class recall, along with the review verdicts and token cost. The scoring only compares cell labels, so it works the same for any modality.
 
+### The full benchmark in one command
+
+```bash
+python benchmarks/celltypist_baseline.py --case pbmc3k --model Immune_All_Low.pkl   # free external baseline
+python benchmarks/paper_run.py --dry-run                                            # plan + cost estimate
+python benchmarks/paper_run.py --n 3 --budget 80
+```
+
+`paper_run.py` runs every case × setup × repeat: model choice (`sonnet`, `opus`, `sonnet+opus`), the reviewer ablation (`opus~judgment`, `opus~scorecard`, `opus~none`) and best-of-3 by label-free reward (`opus@best3`). It estimates cost before starting, stops starting new runs at `--budget`, and resumes a stopped run without paying twice. The table in `benchmarks/results/paper/table.md` reports mean ± SD and adds the free baselines. The fixed-pipeline baseline picks its resolution using the labels, so it is marked as an oracle upper bound.
+
 ## Adding a tool
 
 ```python
